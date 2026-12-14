@@ -1,70 +1,37 @@
 ## Generalized linear models fitted by iteratively reweighted least squares
 ## (IRLS) on a design, in memory or remote, with one implementation on the
-## exports of xtx: the response, weights, linear predictor, fitted means and
-## working weights are columns (numeric vectors in memory, SQL expressions
-## remotely), the family is xf_column_family(), and the sums over rows are
-## col_sums().
+## exports of 'XtX': the response, weights, linear predictor, fitted means
+## and working weights are columns (numeric vectors in memory, remote
+## columns of 'XtX' remotely), the family is xf_column_family(), and the
+## sums over rows are xf_sums().
 ##
 ## One loop (xf_irls()) fits every model. It runs on "units", which give it
-## the two operations that differ between models: the linear predictor at
-## parameters, and the weighted least squares step. The units are
-##  * the rows of a design (xf_glm_units(): steps by xf_wls(), the core of
-##    the fits with fixed effects with none);
-##  * the patterns of rows that share their design inputs and their offset
-##    (the same, on the design of the patterns);
-##  * the rows of a design with fixed effects (xf_fe_units(), fe_glm.R:
-##    steps by xf_fe_core(), with the slopes and the FE values as
-##    parameters).
+## the two operations it needs: the linear predictor at parameters, and the
+## weighted least squares step (xf_glm_units(): steps by xf_wls()). The
+## null deviance of a fit with an offset refits the intercept alone with
+## other units (xf_glm_null()).
 ##
 ## The loop is that of glm.fit(): starting values from family$initialize or
 ## `start`, step halving, the deviance convergence rule and the warnings.
-## On rows its steps are those of glm.fit(); on patterns it starts from the
-## starting values of the patterns and reaches the same optimum.
-##
-## Compression. Rows that share a design pattern and an offset share eta
-## and mu. For every supported family the deviance has the form
-## dev(y, mu, w) = w (sat(y) + y h(mu) + k(mu)), so at fixed eta the working
-## weights and responses of a pattern depend on its rows only through the
-## sum of the prior weights W and the weighted mean response ybar: a step on
-## the patterns, with weights W and response ybar, is the step on the rows,
-## and the deviance of the rows is that of the patterns plus
-## C = sum_i w_i sat(y_i) - sum_g W_g sat(ybar_g) (for the Gaussian, the
-## within-pattern sum of squares). The AIC, the dispersion and the null
-## deviance are sums over the rows, computed once at the end.
 
 #' Generalized linear models without the model matrix
 #'
 #' `glm_xtx()` fits a generalized linear model by iteratively reweighted
 #' least squares (IRLS), like [stats::glm()], without forming the dense
-#' model matrix. It takes a formula and a data frame, a [xtx::design_matrix()]
-#' and a response `y` (like [stats::glm.fit()]), or remote data (see
-#' *Remote data* below).
+#' model matrix. It takes a formula and a data frame, a
+#' [XtX::design_matrix()] and a response `y` (like [stats::glm.fit()]), or
+#' remote data (see [remote_fits]).
 #'
 #' **Method.** The iterations are those of [glm.fit()]: starting values
 #' from `family$initialize` or `start`, a weighted least squares problem at
-#' each iteration, solved as [lm_xtx()] solves it (the normal equations of
-#' the design with numeric variables centered, once for the fit; aliased
-#' columns by its rule, with tolerance `1e-9`), step halving when the
-#' deviance is not finite or the fitted values are invalid, the convergence
-#' rule `|dev - dev_old| / (|dev| + 0.1) < epsilon`, and the same warnings
-#' (non-convergence, boundary, fitted probabilities numerically 0 or 1).
-#' The fit reaches the optimum of `glm()`, with the same degrees of freedom
-#' and the same aliased coefficients for columns that are exactly collinear
-#' (see *Aliased columns* in [lm_xtx()]). Both stop within `epsilon` of it,
-#' not at the same point: at the default `epsilon` coefficients agree to
-#' about `1e-4` standard errors, and to rounding as `epsilon` gets smaller.
-#'
-#' **Compression.** Rows with the same design pattern and the same offset
-#' have the same fitted value. For every family that `glm_xtx()`
-#' supports, the deviance has the form
-#' `w * (a(y) + y * h(mu) + k(mu))`, so at fixed coefficients a pattern
-#' contributes to each iteration only through the sum of its prior weights
-#' and its weighted mean response, and to the deviance through a constant
-#' that is computed once. The fit then runs on the patterns, from their
-#' starting values, and reaches the optimum of the fit on every row (it
-#' runs on the rows when the starting values of the patterns are not valid
-#' and those of the rows are). The AIC, the dispersion and the null deviance
-#' are computed from the rows. `compress` works as in [lm_xtx()].
+#' each iteration, solved as [lm_xtx()] solves it (the QR decomposition of
+#' 'XtX', with `glm.fit()`'s tolerance `min(1e-7, epsilon / 1000)`), step
+#' halving when the deviance is not finite or the fitted values are
+#' invalid, the convergence rule `|dev - dev_old| / (|dev| + 0.1) <
+#' epsilon`, and the same warnings (non-convergence, boundary, fitted
+#' probabilities numerically 0 or 1). The fit reaches the optimum of
+#' `glm()`, with the same degrees of freedom and the same aliased
+#' coefficients.
 #'
 #' **Families.** The families of [stats::family]: `binomial`, `poisson`,
 #' `gaussian`, `Gamma`, `inverse.gaussian`, `quasibinomial`, `quasipoisson`
@@ -75,70 +42,20 @@
 #' works in memory and on remote data alike; other family objects are an
 #' error.
 #'
-#' **Remote data.** `data` can be a DuckDB connection (with `table` or
-#' `sql`) or Parquet paths (see [xtx::design_remote]); `weights` and `offset`
-#' are then column names, `DBI::SQL()` or R expressions over the columns.
-#' The fit is the same code as in memory: its columns (response, weights,
-#' linear predictor, working weights) are SQL expressions, and its products
-#' with the design run in the database. See the section
-#' *GLMs* of [remote_fits].
-#'
-#' **Fixed effects.** A formula `y ~ x | fe1 + fe2` absorbs fixed effects
-#' (FE), as [fixest::feglm()] and [fixest::fepois()]: each FE is a variable
-#' or an interaction `a^b`. The iterations are the same (starting values,
-#' step halving, deviance convergence rule and warnings), with the slopes
-#' and the FE values as parameters; the weighted least squares step of each
-#' iteration is the estimator of linear models with FE of [lm_xtx()] (sums
-#' over rows, the largest FE eliminated exactly, the others solved densely
-#' or by conjugate gradients), so the dummies are never formed. The same
-#' code fits data in memory and remote data; remotely the largest FE stays
-#' in the database, with the values of the FE during the iterations (see
-#' *Fixed effects* in [lm_xtx()]).
-#' * Rows: rows with a missing value in the model, FE or cluster variables,
-#'   or a zero weight, are dropped; then, iteratively, rows whose FE level
-#'   the FE fit perfectly, as fixest's `fixef.rm`: `"perfect_fit"`
-#'   (default) drops singletons and, when the inverse link maps onto
-#'   (0, Inf) or (0, 1) (fixest's rule: log, logit, probit, cloglog links),
-#'   levels whose response is all 0 or all 1 (their FE would be infinite);
-#'   `"singleton"`, `"infinite_coef"` and `"none"` drop only the first, only
-#'   the second, or nothing. `fit$nsingletons` and `fit$nperfect` count the
-#'   rows dropped.
-#' * Coefficients: the intercept is absorbed; a column collinear with the
-#'   FE or earlier columns is `NA` (fixest's rule, `collin.tol = 1e-9`).
-#' * Standard errors: `vcov = "iid"` (default: the inverse information of
-#'   the last weighted least squares step, times the dispersion) or
-#'   `vcov = ~cl` (clustered by one variable), with fixest's default small
-#'   sample corrections, `(n - 1) / (n - K)` with `K` the number of slopes
-#'   and FE parameters, and `G / (G - 1)` for clusters (FE nested in the
-#'   clusters not counted in `K`).
-#' * Methods: those of a `glm_xtx` fit (class `c("xtx_glm_fe",
-#'   "xtx_glm")`); `logLik()`, `AIC()` and `BIC()` count the FE
-#'   parameters; `fixef()` (the generic of fixest or nlme, when loaded)
-#'   returns the FE values, also in `fit$fixef`, normalized as for
-#'   [lm_xtx()]; `predict()` gives the link or the response (`NA` for
-#'   levels not in the fit); remotely, per-row results are tables. The in-sample
-#'   methods read the training source when called.
-#'   `fit$fe_iter` holds the iterations of conjugate gradients of each
-#'   step (0 for a direct solve).
-#' * Not supported with FE: `start`, `compress = TRUE` (compression is
-#'   turned off), `na.action` other than `na.omit` and `na.exclude`, `.`
-#'   in the formula, clustering by more than one variable, a design matrix
-#'   as first argument.
-#'
 #' **What is kept.** As in [lm_xtx()]: the coefficients, the unscaled
 #' covariance of the last weighted least squares problem (as in
-#' [summary.glm()]), the deviances, AIC, degrees of freedom,
-#' the number of iterations, and, with `model = TRUE`, the model frame and
-#' design, from which [residuals()], [fitted()] and [predict()] are
-#' recomputed.
+#' [summary.glm()]), the deviances, AIC, degrees of freedom, the number of
+#' iterations, and, with `model = TRUE`, the model frame and design, from
+#' which [residuals()], [fitted()] and [predict()] are recomputed.
 #'
 #' **Methods.** [coef()], [vcov()] (`NA` for aliased coefficients, scaled
 #' by the dispersion), [summary()] (coefficient table, dispersion, null and
 #' residual deviance, AIC, iterations), [predict()] (`type = "link"` or
-#' `"response"`), [residuals()] (types `"deviance"`,
-#' `"pearson"`, `"working"` and `"response"`), [fitted()], [deviance()],
+#' `"response"`), [residuals()] (types `"deviance"`, `"pearson"`,
+#' `"working"` and `"response"`), [fitted()], [deviance()],
 #' [df.residual()], [nobs()], [logLik()] (hence [AIC()] and [BIC()]),
-#' [family()], [formula()], [terms()], [model.frame()] and `print()`.
+#' [family()], [formula()], [terms()], [model.frame()], [update()] and
+#' `print()`.
 #'
 #' **Differences with `glm()`.** The result is not a `glm` object: it has
 #' no `qr`, `effects`, `residuals`, `fitted.values` or `weights`
@@ -147,70 +64,47 @@
 #' data alike; so `subset`, `etastart`, `mustart`, `method`, `x`,
 #' `singular.ok = FALSE`, `na.action` other than `na.omit`, `na.exclude` and
 #' `na.fail`, and `se.fit` and `type = "terms"` in `predict()` are not
-#' supported. The null deviance of a
-#' fit with an offset and an intercept is refitted, as `glm()` does (also
-#' for a design matrix, where `glm.fit()` would not). Extra arguments do not
-#' go to [glm.control()]: give `control = list(maxit = 50)`.
+#' supported. The null deviance of a fit with an offset and an intercept is
+#' refitted, as `glm()` does (also for a design matrix, where `glm.fit()`
+#' would not). Extra arguments do not go to [glm.control()]: give `control
+#' = list(maxit = 50)`.
 #'
 #' @param formula A model formula, as in [stats::glm()], or a
-#'   [xtx::design_matrix()] (then give the response as `y`).
+#'   [XtX::design_matrix()] (then give the response as `y`).
 #' @param family A family object, function or name, as in [stats::glm()].
 #' @param data,weights,na.action,start,offset,contrasts
 #'   As in [stats::glm()] (`na.action`: `na.omit`, `na.exclude` or
-#'   `na.fail`; with fixed effects `na.omit` or `na.exclude`). With a design matrix, `weights` and `offset` are numeric
-#'   vectors with one value per row, and `data`, `na.action` and `contrasts`
-#'   do not apply. For remote data, `weights` and `offset` are column
-#'   names, `DBI::SQL()` expressions or R expressions over the columns
-#'   (evaluated in batches when they have no SQL translation), as in
-#'   [lm_xtx()].
+#'   `na.fail` in memory; `na.omit` or `na.fail` for remote data). With a
+#'   design matrix, `weights` and `offset` are numeric vectors with one
+#'   value per row, and `data`, `na.action` and `contrasts` do not apply.
+#'   For remote data, `weights` and `offset` are R expressions over the
+#'   columns, as in [lm_xtx()].
 #' @param control A list of arguments of [stats::glm.control()].
-#' @param compress `"auto"`, `TRUE` or `FALSE`: fit on the design patterns
-#'   (see Details).
 #' @param model Keep the model frame and its design matrix, for
 #'   [residuals()], [fitted()] and [predict()] without `newdata`.
 #' @param y With a design matrix as first argument, the response: a numeric
 #'   vector, a factor, or a two-column matrix of successes and failures (as
 #'   in [glm.fit()]).
-#' @param vcov With fixed effects: `"iid"` or a one-sided formula naming a
-#'   cluster variable (`~firm`). Without fixed effects only `"iid"`.
-#' @param fixef.rm With fixed effects: `"perfect_fit"` (default),
-#'   `"singleton"`, `"infinite_coef"` or `"none"`; see *Fixed effects*.
-#' @param ... For remote data: `table`, `sql`, `engine` and `chunk_size`; see
-#'   [xtx::design_remote]. Otherwise not used.
-#' @return An object of class `c("xtx_glm", "xtx_fit")` (with fixed effects,
-#'   `"xtx_glm_fe"` first): a list with, among others,
-#'   `coefficients`, `deviance`, `null.deviance`, `aic`, `iter`, `converged`,
-#'   `boundary`, `df.residual`, `df.null`, `nobs`, `rank`, `cov.unscaled`,
-#'   `family`, `compressed`, `patterns`, `rows`, `spec`, `call` and `terms`.
+#' @param ... For remote data: `table`, `engine` and `chunk_size`, as in
+#'   [XtX::design_matrix()]. Otherwise not used.
+#' @return An object of class `c("xtx_glm", "xtx_fit")`: a list with, among
+#'   others, `coefficients`, `deviance`, `null.deviance`, `aic`, `iter`,
+#'   `converged`, `boundary`, `df.residual`, `df.null`, `nobs`, `rank`,
+#'   `cov.unscaled`, `family`, `spec`, `call` and `terms`.
 #' @examples
 #' set.seed(1)
 #' n <- 2000
-#' d <- data.frame(x = rnorm(n), f = factor(sample(letters[1:4], n, TRUE)),
-#'                 g = factor(sample(1:3, n, TRUE)))
+#' d <- data.frame(x = rnorm(n), f = factor(sample(letters[1:4], n, TRUE)))
 #' d$y <- rbinom(n, 1, plogis(d$x + as.integer(d$f) / 4))
 #' fit <- glm_xtx(y ~ x * f, binomial, d)
 #' all.equal(coef(fit), coef(glm(y ~ x * f, binomial, d)))
 #' all.equal(vcov(fit), vcov(glm(y ~ x * f, binomial, d)))
 #' summary(fit)
-#'
-#' ## factors only: fitted on 12 patterns instead of 2000 rows
-#' d$k <- rpois(n, exp(0.5 + as.integer(d$g) / 3))
-#' fit <- glm_xtx(k ~ f * g, poisson, d)
-#' fit$patterns
-#' all.equal(deviance(fit), deviance(glm(k ~ f * g, poisson, d)))
-#'
 #' predict(fit, newdata = d[1:3, ], type = "response")
-#'
-#' ## fixed effects
-#' panel <- data.frame(id = rep(1:100, each = 10), t = rep(1:10, 100), x = rnorm(1000))
-#' panel$y <- rpois(1000, exp(0.5 * panel$x + panel$id / 100))
-#' fe <- glm_xtx(y ~ x | id + t, poisson, panel, vcov = ~id)
-#' summary(fe)
 #' @export
 glm_xtx <- function(formula, family = stats::gaussian, data, weights, na.action,
                     start = NULL, offset, control = list(),
-                    contrasts = NULL, compress = "auto", model = TRUE, y = NULL,
-                    vcov = "iid", fixef.rm = "perfect_fit", ...) {
+                    contrasts = NULL, model = TRUE, y = NULL, ...) {
     family <- xf_glm_family(family, parent.frame())
     ## (the supported families: an error otherwise)
     cf <- xf_column_family(family)
@@ -218,22 +112,17 @@ glm_xtx <- function(formula, family = stats::gaussian, data, weights, na.action,
     cl <- match.call()
     ## argument checks (checks.R)
     design <- xf_is_design(formula)
-    fe <- !design && xf_fe_has_bar(formula)
     xf_check_call(design, c(data = !missing(data), na.action = !missing(na.action), contrasts = !is.null(contrasts)),
                   y, ...)
-    if (!design && !missing(na.action)) xf_check_na(na.action, fe, glm = TRUE)
-    xf_check_fit_args(compress, model, vcov = vcov, fe = fe, start = start)
+    if (!design && !missing(na.action)) xf_check_na(na.action, glm = TRUE)
+    xf_check_fit_args(model)
     data <- if (missing(data)) NULL else data
-    ## fixed effects (fe_glm.R)
-    if (fe)
-        return(xf_fe_glm(cl, parent.frame(), formula, family, data, control, contrasts, model, vcov, fixef.rm,
-                         xf_dots(...)))
     ## the design and the columns of a data frame, remote data or a design
     ## matrix (problem.R)
     P <- xf_problem(cl, parent.frame(), formula, data, contrasts, xf_dots(...), family = cf, frame = environment())
-    est <- xf_glm_fit(P$x, P$cols, family, start, control, P$intercept, compress)
+    est <- xf_glm_fit(P$x, P$cols, family, start, control, P$intercept)
     est$formula <- P$formula
-    xf_fit(est, P, cl, model, "xtx_glm", "SQL iterations")
+    xf_fit(est, P, cl, model, "xtx_glm")
 }
 
 ## The family, as glm() resolves it.
@@ -264,9 +153,9 @@ xf_glm_checks <- function(cols, cf, start) {
     count <- xf_count
     sums <- list(n = one, nz = count(w != 0), sw = w, swy = w * y,
                  maxn = if (cf$binomial) count(cols$n > 1) else zero,
-                 slw = if (cf$aic == "gaussian") col_ifelse(w > 0, log(w), 0) else zero,
+                 slw = if (cf$aic == "gaussian") xf_ifelse(w > 0, log(w), 0) else zero,
                  nzero = count(w == 0), neg = count(w < 0), infw = count(abs(w) == Inf),
-                 ly = if (cf$aic == "inverse.gaussian") col_ifelse(y > 0, w * log(y), 0) else zero,
+                 ly = if (cf$aic == "inverse.gaussian") xf_ifelse(y > 0, w * log(y), 0) else zero,
                  nonint = if (cf$aic == "poisson") count(y != round(y)) else zero)
     chk <- list()
     add <- function(cond, msg, type = "error") chk[[length(chk) + 1L]] <<- list(cond = cond, msg = msg, type = type)
@@ -302,97 +191,38 @@ xf_start_msg <- "cannot find valid starting values: please specify some"
 
 ## ---- the fit ------------------------------------------------------------------
 
-## The fit of a design without fixed effects, on its patterns when rows
-## share them, else on its rows: the fields of the estimator (see xf_fit()).
-xf_glm_fit <- function(x, cols, family, start, control, intercept, compress, center = TRUE) {
-    ## On the design with numeric variables centered, when that is an exact
-    ## transform of it (once for the fit, not at each step), mapped back;
-    ## when the aliased columns do not allow it, on the design itself.
-    if (center && is.null(start) && ncol(x) > 0L && xf_fe_control()$center) {
-        ctr <- design_center(x, cols)
-        if (!is.null(ctr)) {
-            fit <- xf_glm_uncenter(xf_glm_fit(ctr$x, ctr$cols, family, start, control, intercept, compress, FALSE),
-                                   ctr$T, colnames(x))
-            if (!is.null(fit)) return(fit)
-        }
-    }
+## The fit of a design: the fields of the estimator (see xf_fit()).
+xf_glm_fit <- function(x, cols, family, start, control, intercept) {
     cf <- xf_column_family(family)
     ck <- xf_glm_checks(cols, cf, start)
-    ## aliasing: the criterion and tolerance of the fits with FE (feglm()'s
-    ## collin.tol = 1e-9)
-    tol <- 1e-09
+    ## aliasing: the tolerance of glm.fit()'s QR
+    tol <- min(1e-07, control$epsilon / 1000)
     p <- ncol(x)
     if (!is.null(start) && length(start) != p)
         stop(gettextf("length of 'start' should equal %d and correspond to initial coefs for %s",
                       p, paste(deparse(colnames(x)), collapse = ", ")), call. = FALSE)
-    y <- cols$y
-    w <- cols$w
-    pt <- if (p > 0L && !isFALSE(compress))
-        xf_patterns(x, y, if (isTRUE(cols$weighted)) w, compress, keys = cols$off, fit = "glm")
-    res <- NULL
-    if (!is.null(pt)) {
-        W <- pt$w %||% rep(1, length(pt$z))
-        C <- if (is.null(cf$sat)) pt$within else sum(w * cf$sat(y)) - sum(W * cf$sat(pt$z))
-        u <- xf_glm_units(pt$x, pt$z, W, if (!is.null(pt$keys)) pt$keys[, 1L], tol, C)
-        ## (NULL: the starting values of the patterns are not valid, as the
-        ## mean of responses that are; the fit is then on the rows)
-        res <- xf_irls(u, cf, control, ck$n, start)
-    }
-    compressed <- !is.null(res)
-    if (!compressed) {
-        u <- xf_glm_units(x, y, w, cols$off, tol, n = cols$n, cbind = cols$cbind)
-        res <- xf_irls(u, cf, control, ck$n, start)
-        if (is.null(res)) stop(xf_start_msg, call. = FALSE)
-    }
-    ## the linear predictor and the fitted means of the rows
-    rows <- res
-    if (compressed) {
-        eta <- xf_mult(x, res$theta)
-        if (!is.null(cols$off)) eta <- eta + cols$off
-        rows <- list(eta = eta, mu = col_compute(cf$linkinv(eta), table = FALSE))
-    }
+    u <- xf_glm_units(x, cols$y, cols$w, cols$off, tol, n = cols$n, cbind = cols$cbind)
+    res <- xf_irls(u, cf, control, ck$n, start)
+    if (is.null(res)) stop(xf_start_msg, call. = FALSE)
     coef <- res$theta
     coef[res$fit$aliased] <- NA
     c(list(coefficients = stats::setNames(coef, colnames(x)), cov.unscaled = res$fit$cov.unscaled, tol = tol),
       if (!is.null(res$fit$nullspace)) list(nullspace = res$fit$nullspace),
-      xf_glm_result(res, u, rows, cols, family, cf, ck, control, intercept),
-      list(compressed = compressed, patterns = if (compressed) length(u$W) else ck$n))
+      xf_glm_result(res, u, res, cols, family, cf, ck, control, intercept))
 }
 
-## A fit of xf_glm_fit() on the centered design X~ = X T mapped back to X:
-## b = T b~ and the covariance T V T'. NULL when a kept column of X~ uses an
-## aliased column of X.
-xf_glm_uncenter <- function(fit, Tm, cn) {
-    bt <- unname(fit$coefficients)
-    al <- which(is.na(bt))
-    kp <- which(!is.na(bt))
-    if (length(al) && length(kp) && any(Tm[al, kp] != 0)) return(NULL)
-    bt[al] <- 0
-    b <- drop(Tm %*% bt)
-    b[al] <- NA_real_
-    fit$coefficients <- stats::setNames(b, cn)
-    if (length(kp)) {
-        Tk <- Tm[kp, kp, drop = FALSE]
-        fit$cov.unscaled[kp, kp] <- Tk %*% fit$cov.unscaled[kp, kp, drop = FALSE] %*% t(Tk)
-    }
-    dimnames(fit$cov.unscaled) <- list(cn, cn)
-    if (!is.null(fit$nullspace)) fit$nullspace <- Tm %*% fit$nullspace
-    fit
-}
-
-## The units of a design for the loop, its rows or its patterns: the
-## response `y`, the prior weights `W`, the offset `off` (NULL for none),
-## `C`, the part of the deviance of the rows that the units leave out, and,
-## for the starting values of a binomial family, the trials `n` and whether
-## the response had two columns (patterns: their weights are their trials).
-## The steps are those of xf_wls() at tolerance `tol`, on a design that is
-## centered already.
+## The units of a design for the loop, its rows: the response `y`, the
+## prior weights `W`, the offset `off` (NULL for none), `C`, a constant added
+## to the deviance (0), and, for the starting values of a binomial family,
+## the trials `n` and whether the response had two columns. The steps are
+## those of xf_wls() at tolerance `tol`.
 xf_glm_units <- function(x, y, W, off, tol, C = 0, n = W, cbind = FALSE) {
     p <- ncol(x)
     list(y = y, W = W, off = off %||% 0, C = C, n = n, cbind = cbind, np = p,
          lin = function(theta) xf_mult(x, theta),
+         store = function(v) xf_store(x, v),
          wls = function(w2, z) {
-             f <- xf_wls(x, z, w2, tol, FALSE, sums = FALSE, center = FALSE)
+             f <- xf_wls(x, z, w2, tol, FALSE, sums = FALSE)
              theta <- unname(f$coefficients)
              aliased <- is.na(theta)
              theta[aliased] <- 0
@@ -431,8 +261,10 @@ xf_irls <- function(u, cf, control, nobs, start = NULL, eta = NULL) {
     ## value that the family or the link refuse; `ok`: also a finite
     ## deviance; `extreme`: means numerically at the boundary (the sums count
     ## rows: valid() and boundary() are never NA)
+    store <- u$store %||% identity
     at <- function(eta) {
-        mu <- col_compute(cf$linkinv(eta), table = FALSE)
+        eta <- store(eta)
+        mu <- store(cf$linkinv(eta))
         v <- cf$valid(eta, mu)
         bd <- if (!is.null(cf$boundary)) cf$boundary(mu)
         s <- xf_sums(cf$dev(u$y, mu, u$W), if (is.null(v)) 0 else xf_count(v, negate = TRUE), if (is.null(bd)) 0 else bd)
@@ -453,7 +285,7 @@ xf_irls <- function(u, cf, control, nobs, start = NULL, eta = NULL) {
     }
     if (is.null(eta))
         eta <- if (is.null(start)) cf$linkfun(cf$mustart(u$y, u$W, u$n, u$cbind)) else offset(u$lin(start))
-    cur <- at(col_compute(eta, table = FALSE))
+    cur <- at(eta)
     eta <- NULL
     if (!cur$valid) return(NULL)
     theta <- start
@@ -514,20 +346,27 @@ xf_irls <- function(u, cf, control, nobs, start = NULL, eta = NULL) {
 ## loop (eta, mu), with glm.fit()'s checks: list(w2, z, finite); NULL when
 ## no observation is informative. (kernels.R: in memory one pass in C.)
 xf_irls_working <- function(u, s, cf) {
-    r <- xf_c_irls_working(u$W, s$eta, s$mu, u$y, u$off, cf$variance(s$mu), cf$mu_eta(s$eta, s$mu),
-                           table = isTRUE(u$table))
+    r <- xf_c_irls_working(u$W, s$eta, s$mu, u$y, u$off, cf$variance(s$mu), cf$mu_eta(s$eta, s$mu))
     n <- r[[3L]]
     if (isTRUE(is.na(n[1L]) || n[1L] > 0)) stop("NAs in V(mu)", call. = FALSE)
     if (isTRUE(n[2L] > 0)) stop("0s in V(mu)", call. = FALSE)
     if (isTRUE(is.na(n[3L]) || n[3L] > 0)) stop("NAs in d(mu)/d(eta)", call. = FALSE)
     if (!isTRUE(n[4L] > 0)) return(NULL)
-    list(w2 = r[[1L]], z = r[[2L]], finite = isTRUE(n[5L] == 0))
+    w2 <- r[[1L]]
+    z <- r[[2L]]
+    ## (remotely stored together: separately stored columns do not combine)
+    if (!is.null(u$store) && xf_is_column(w2) && xf_is_column(z)) {
+        wz <- u$store(cbind(w2, z))
+        w2 <- wz[, 1L]
+        z <- wz[, 2L]
+    }
+    list(w2 = w2, z = z, finite = isTRUE(n[5L] == 0))
 }
 
 ## The fields of a fit that every GLM shares, from the result `res` of the
 ## loop on units `u`: the deviances, AIC and degrees of freedom, and the
 ## sums of the dispersion. `rows`: the linear predictor `eta` and the fitted
-## means `mu` of the rows (those of `res` unless the units are patterns).
+## means `mu` of the rows.
 xf_glm_result <- function(res, u, rows, cols, family, cf, ck, control, intercept) {
     rank <- res$fit$rank
     fin <- xf_glm_final(cols, cf, ck, rows$eta, rows$mu, res$dev, intercept)
@@ -554,7 +393,7 @@ xf_glm_final <- function(cols, cf, ck, eta, mu, dev, intercept) {
     ## (the weighted log densities of binomial, poisson and Gamma; zero for
     ## the others)
     ll <- cf$loglik(y, mu, w, m = if (cf$aic == "binomial" && ck$maxn > 0) cols$n else w, disp = dev / ck$sw)
-    s <- xf_sums(col_ifelse(good, w * (y - mu)^2 / cf$variance(mu), 0), xf_count(good, negate = TRUE),
+    s <- xf_sums(xf_ifelse(good, w * (y - mu)^2 / cf$variance(mu), 0), xf_count(good, negate = TRUE),
                  cf$dev(y, wtd, w), ll)
     list(pearson = s[1L], zero = isTRUE(s[2L] > 0), nulldev = s[3L], ll = s[4L])
 }
@@ -575,8 +414,8 @@ xf_glm_aic <- function(cf, ck, dev, ll) {
 }
 
 ## The null deviance of a fit with an offset and an intercept, refitted as
-## glm() does: the intercept alone on the units `u` of the fit (its rows or
-## patterns), starting from its fitted means `mu`.
+## glm() does: the intercept alone on the rows of the fit (units `u`),
+## starting from its fitted means `mu`.
 xf_glm_null <- function(u, cf, control, nobs, mu) {
     u$np <- 1L
     ## (one number: not the parameters of the units, which can have their own

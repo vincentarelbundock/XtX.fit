@@ -1,5 +1,5 @@
 source("helpers.R")
-library(xtx)
+library(XtX)
 library(xtx.fit)
 
 # lm_xtx() must agree with lm(): coefficients (with the same NA pattern
@@ -90,17 +90,6 @@ fits <- list(
     both(y ~ x + f, d, subset = 1:150, weights = w, offset = 0.5 * o))
 for (ab in fits) check_all(ab$a, ab$b)
 
-# factor-only designs are compressed by default, and equal uncompressed fits
-b <- lm_xtx(y ~ f * g, d, weights = w)
-expect_true(b$compressed)
-expect_equal(b$patterns, 12L)
-expect_false(lm_xtx(y ~ x * f, d)$compressed)
-u <- lm_xtx(y ~ f * g, d, weights = w, compress = FALSE)
-expect_false(u$compressed)
-expect_true(same_fit(b, u, tol = 1e-10))
-expect_equal(summary(b)$r.squared, summary(u)$r.squared)
-expect_true(lm_xtx(y ~ f * g, d, compress = TRUE)$compressed)
-
 # the empty model
 a <- lm(y ~ 0, d)
 b <- lm_xtx(y ~ 0, d)
@@ -153,7 +142,6 @@ expect_equal(nrow(model.frame(lm_xtx(y ~ x * f, d))), n - 1L)
 # print and summary print without error
 expect_stdout(print(lm_xtx(y ~ f * g + f2, d)), "singular|NA")
 expect_stdout(print(summary(lm_xtx(y ~ f * g + f2, d))), "not defined because of singularities")
-expect_stdout(print(lm_xtx(y ~ f * g, d)), "design patterns")
 
 # errors as in lm()
 expect_error(lm_xtx(y ~ x, d, weights = -w), "negative weights")
@@ -161,7 +149,7 @@ d5 <- d
 d5$y[1] <- Inf
 expect_error(lm_xtx(y ~ x, d5), "NA/NaN/Inf in 'y'")
 expect_error(lm_xtx(cbind(y, x) ~ f, d), "Multivariate")
-expect_error(lm_xtx(y ~ x, d, compress = "yes"), "compress")
+expect_error(lm_xtx(y ~ x, d, compress = TRUE), "Unknown arguments: compress", fixed = TRUE)
 expect_error(lm_xtx(y ~ x, d[0, ]), "0 \\(non-NA\\) cases")
 
 # lm_xtx() on a design matrix --------------------------------------------------------------
@@ -203,12 +191,10 @@ for (i in 1:80) {
     ## tolerance grows with the condition number
     kap <- if (a$rank > 0) kappa(qr.R(a$qr)[seq_len(a$rank), seq_len(a$rank), drop = FALSE], exact = TRUE) else 1
     tol <- max(1e-6, 1000 * .Machine$double.eps * kap^2)
-    for (cmp in list("auto", FALSE)) {
-        b <- capture(function() do.call(lm_xtx, c(args, list(compress = cmp))))
-        ok <- !inherits(b$value, "captured_error") && same_fit(a, b$value, tol = tol)
-        if (!ok) print(list(i = i, formula = fo, compress = cmp, args = names(args)))
-        expect_true(ok)
-    }
+    b <- capture(function() do.call(lm_xtx, args))
+    ok <- !inherits(b$value, "captured_error") && same_fit(a, b$value, tol = tol)
+    if (!ok) print(list(i = i, formula = fo, args = names(args)))
+    expect_true(ok)
     b <- b$value
     if (!is.null(b$spec) && is.null(args$offset)) {
         nd <- fuzz_data(10, special = FALSE)
@@ -228,7 +214,7 @@ for (i in 1:80) {
 }
 expect_true(compared > 50)
 
-# Fuzz: factor-only designs, compressed against uncompressed and lm() --------
+# Fuzz: factor-only designs against lm() ------------------------------------
 
 set.seed(7)
 for (i in 1:25) {
@@ -251,29 +237,14 @@ for (i in 1:25) {
     if (wt) args$weights <- quote(w)
     if (of) args$offset <- quote(o)
     a <- do.call(lm, args)
-    bc <- do.call(lm_xtx, c(args, list(compress = TRUE)))
-    bu <- do.call(lm_xtx, c(args, list(compress = FALSE)))
-    expect_true(bc$compressed)
+    bc <- do.call(lm_xtx, args)
     expect_true(same_fit(a, bc))
-    expect_true(same_fit(a, bu))
-    expect_true(same_fit(bc, bu, tol = 1e-9))
     expect_equal(logLik(bc), logLik(a))
     expect_equal(summary(bc)$r.squared, suppressWarnings(summary(a))$r.squared)
     expect_equal(residuals(bc), residuals(a))
     nd <- dd[sample(nn, 20), ]
     expect_equal(predict(bc, nd, se.fit = TRUE)$se.fit, predict(a, nd, se.fit = TRUE)$se.fit)
 }
-
-# compression of rows with a numeric variable that repeats
-dd <- data.frame(x = rep(1:5, 400), f = gl(4, 500), y = rnorm(2000))
-b <- lm_xtx(y ~ x * f, dd)
-expect_true(b$compressed)
-expect_true(same_fit(lm(y ~ x * f, dd), b))
-
-# compress = "auto" follows the option xtx.dedup
-op <- options(xtx.dedup = FALSE)
-expect_false(lm_xtx(y ~ x * f, transform(dd))$compressed)
-options(op)
 
 # Review findings (Roborev job 1273) ---------------------------------------------
 
@@ -289,7 +260,6 @@ expect_true(grepl("fitted with type", msg))
 spec <- design_matrix(design_matrix(y ~ x + f, dt), output = "plan")
 expect_error(design_matrix(spec, nd_bad), msg, fixed = TRUE)
 expect_error(design_matrix(design_matrix(y ~ x + f, dt), nd_bad), msg, fixed = TRUE)
-expect_error(design_matrix(plan_of(y ~ x + f, dt), nd_bad), msg, fixed = TRUE)
 fit <- lm_xtx(y ~ x + f, dt)
 expect_error(predict(fit, nd_bad), msg, fixed = TRUE)
 # the plan's fast path is learned from good data, then gets bad data
@@ -318,25 +288,20 @@ for (fo in list(y ~ x + offset(o), y ~ x)) {
     expect_equal(predict(fit, nd_na), c(NA, p), check.attributes = FALSE)
 }
 
-# integer weights whose sum in a pattern exceeds the integer range
+# integer weights whose sum exceeds the integer range
 dw <- data.frame(f = gl(3, 3), y = rnorm(9), w = rep(1000000000L, 9))
-b_c <- lm_xtx(y ~ f, dw, weights = w, compress = TRUE)
-b_u <- lm_xtx(y ~ f, dw, weights = w, compress = FALSE)
-expect_true(b_c$compressed)
-expect_true(same_fit(b_c, b_u, tol = 1e-10))
-expect_true(same_fit(lm(y ~ f, dw, weights = w), b_c))
+expect_true(same_fit(lm(y ~ f, dw, weights = w), lm_xtx(y ~ f, dw, weights = w)))
 
 # a zero-weight row with a huge response does not enter the fit
 dz <- data.frame(f = gl(3, 4), y = rnorm(12), w = 1)
 dz$y[1] <- 1e200
 dz$w[1] <- 0
-b_c <- lm_xtx(y ~ f, dz, weights = w, compress = TRUE)
-expect_true(b_c$compressed)
+b_c <- lm_xtx(y ~ f, dz, weights = w)
+expect_equal(coef(b_c), coef(lm(y ~ f, dz[-1, ])))
 expect_true(is.finite(sigma(b_c)))
 ## (vcov(lm()) is NaN here: summary.lm() multiplies the row's infinite
 ## squared residual by its zero weight; lm() without the row is the reference)
 expect_true(same_fit(lm(y ~ f, dz[-1, ]), b_c))
-expect_true(same_fit(lm_xtx(y ~ f, dz, weights = w, compress = FALSE), b_c))
 
 # a saturated fit: prediction standard errors are NaN, as in predict.lm()
 d4 <- data.frame(y = c(1, 2, 3), f = factor(c("a", "b", "c")), f2 = factor(c("a", "b", "c")))
@@ -369,33 +334,16 @@ expect_true(anyNA(coef(b)))
 expect_equal(predict(b), fitted(b))
 expect_equal(predict(b), predict(a))
 
-# moments that overflow are an error (the fits are computed from X'WX: there
-# is no dense fallback)
+# extreme scales (weights of 2^600): the coefficients of lm()
 dov <- data.frame(x = rep(2^-300, 4), y = rep(2^450, 4))
-expect_error(lm_xtx(y ~ x - 1, dov, weights = rep(2^600, 4), compress = TRUE), "NA/NaN/Inf in 'x'")
+expect_equal(coef(lm_xtx(y ~ x - 1, dov, weights = rep(2^600, 4))), coef(lm(y ~ x - 1, dov, weights = rep(2^600, 4))))
 
 ## a fit on a data frame with a factor (formerly in xtx's test_alloc.R)
 d <- data.frame(y = rnorm(20), g = factor(rep(c("p", "q"), 10)))
 expect_equal(coef(lm_xtx(y ~ g, d)), coef(lm(y ~ g, d)), tolerance = 1e-12)
 
-# The centering decision of a least squares fit comes from the sums of its
-# own cross-product (xf_fe_centered(), xtx::design_center(moments =)): a
-# fit that is not centered computes its moments once, a centered one once
-# more on the centered design; with fixed effects too. The coefficients
-# are those of lm().
-count <- new.env()
-trace("design_moments", bquote(assign("n", get("n", .(count)) + 1L, envir = .(count))), where = asNamespace("xtx.fit"), print = FALSE)
+# a variable with a large mean (a badly centered column): the coefficients
+# of lm()
 set.seed(12)
-dmo <- data.frame(y = rnorm(300), x = rnorm(300), b = rnorm(300) + 50, id = sample(10, 300, TRUE), w = runif(300))
-moments_of <- function(expr) {
-    count$n <- 0L
-    force(expr)
-    count$n
-}
-expect_identical(moments_of(lm_xtx(y ~ x, dmo, compress = FALSE)), 1L)
-expect_identical(moments_of(lm_xtx(y ~ x, dmo, weights = w, compress = FALSE)), 1L)
-expect_identical(moments_of(lm_xtx(y ~ x + b, dmo, compress = FALSE)), 2L)
-expect_identical(moments_of(lm_xtx(y ~ x | id, dmo)), 1L)
-expect_identical(moments_of(lm_xtx(y ~ x + b | id, dmo)), 2L)
+dmo <- data.frame(y = rnorm(300), x = rnorm(300), b = rnorm(300) + 50, w = runif(300))
 expect_equal(coef(lm_xtx(y ~ x + b, dmo, weights = w)), coef(lm(y ~ x + b, dmo, weights = w)), tolerance = 1e-10)
-untrace("design_moments", where = asNamespace("xtx.fit"))

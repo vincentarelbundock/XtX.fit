@@ -3,7 +3,7 @@
 library(xtx.fit)
 set.seed(11)
 n <- 300
-d <- data.frame(x = rnorm(n), f = factor(sample(letters[1:4], n, TRUE)), cl = sample(1:20, n, TRUE),
+d <- data.frame(x = rnorm(n), f = factor(sample(letters[1:4], n, TRUE)),
                 o = runif(n, -0.2, 0.2), w0 = runif(n, 0.5, 2))
 d$y <- 1 + d$x + as.integer(d$f) / 2 + rnorm(n)
 d$k <- rpois(n, exp(0.3 * d$x + d$o))
@@ -38,7 +38,3 @@ expect_equal(suppressWarnings(update(gfit, control = list(maxit = 1)))$iter, 1L)
 expect_equal(coef(update(fit, . ~ . - f)), coef(lm_xtx(y ~ x, d)))
 expect_equal(coef(update(fit, weights = w0, data = d)), coef(lm_xtx(y ~ x + f, d, weights = w0)))
 expect_true(is.call(update(fit, weights = w, evaluate = FALSE)))
-# fixed effects, with a clustered covariance: the call is evaluated again
-fefit <- lm_xtx(y ~ x | f, d, vcov = ~cl)
-expect_equal(coef(update(fefit, weights = w)), coef(lm_xtx(y ~ x | f, d, weights = w, vcov = ~cl)))
-expect_equal(vcov(update(fefit, weights = w)), vcov(lm_xtx(y ~ x | f, d, weights = w, vcov = ~cl)))

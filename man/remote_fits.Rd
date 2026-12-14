@@ -4,118 +4,64 @@
 \alias{remote_fits}
 \title{Fitting models on remote data}
 \description{
-\code{\link[=lm_xtx]{lm_xtx()}} and \code{\link[=glm_xtx]{glm_xtx()}} fit remote data (a DuckDB table or query, or
-Parquet files; see \link[xtx:design_remote]{xtx::design_remote}) with the same arguments and
-methods as data in memory. The data stay in the database: the fits run on
-the remote products of 'xtx'. A fit takes the remote data and a formula;
-a remote design made with \code{\link[xtx:design_matrix]{xtx::design_matrix()}} is not fitted directly.
+\code{\link[=lm_xtx]{lm_xtx()}} and \code{\link[=glm_xtx]{glm_xtx()}} fit remote data (a DuckDB table or view, or
+Parquet files; see \emph{Remote data} in \code{\link[XtX:design_matrix]{XtX::design_matrix()}}) with the same
+arguments and methods as data in memory. The data stay in the database:
+the fits run on the remote products of 'XtX'. A fit takes the remote data
+and a formula; a remote design made with \code{\link[XtX:design_matrix]{XtX::design_matrix()}} is not
+fitted directly.
 }
-\section{Linear models}{
+\section{Arguments}{
 
-\code{\link[=lm_xtx]{lm_xtx()}} works on remote data as on a data frame:
 \code{lm_xtx(y ~ x + f, con, table = "flights", weights = w, subset = year > 2000)}.
-\code{weights}, \code{offset} and \code{subset} are column names (strings or bare
-names), \code{DBI::SQL()} expressions, or R expressions over the columns, as
-are the response and \code{offset()} terms of the formula. R expressions with
-a SQL translation (arithmetic as for the SQL engine; for \code{subset}, also
-comparisons, \code{&}, \code{|}, \code{!}, \code{\%in\%} with constants and \code{is.na()}) run in
-the database. Any other R expression, such as \code{weights = myfun(x)}, is
-evaluated in R, batch by batch, and its values are written with the
-columns of the remote data to a temporary table, on which the fit runs
-(one more pass over the data, with a message naming the expression;
-\code{engine = "sql"} refuses). Compression stays exact, since the computed values are columns
-of that table. \code{na.action} can be \code{\link[=na.omit]{na.omit()}} (default), \code{\link[=na.exclude]{na.exclude()}},
-\code{\link[=na.fail]{na.fail()}} or \code{\link[=na.pass]{na.pass()}}, with the results or errors of \code{\link[=lm]{lm()}} (with
-fixed effects, \code{na.omit} or \code{na.exclude}; other na.action functions are
-refused, in memory too). The
-rows used are those with no missing model variable, response, weight or
-offset, and factor levels are those of these rows, as in memory.
+The response, \code{offset()} terms, \code{weights}, \code{offset} and \code{subset} are R
+expressions over the columns of the remote data, evaluated by \code{with()} of
+'XtX' (see \emph{Remote columns} in \link[XtX:design_methods]{XtX::design_methods}): in SQL where they
+have a translation, otherwise in R, batch by batch, into a temporary
+table. A string is the name of a column, and a \code{DBI::SQL()} expression is
+SQL. \code{...} takes \code{table}, \code{engine} and \code{chunk_size}, as in
+\code{\link[XtX:design_matrix]{XtX::design_matrix()}}. The rows used are those where no model variable,
+response, weight or offset is missing and where \code{subset} is \code{TRUE};
+\code{na.action} can be \code{\link[=na.omit]{na.omit()}} (the default) or \code{\link[=na.fail]{na.fail()}}.
+}
 
-The fit is the same algorithm as in memory, on remote primitives: with
-few design patterns it is compressed (see \emph{Compression} in \link[xtx:design_remote]{xtx::design_remote}); otherwise it
-solves the normal equations of the remote design (\verb{X'WX} in the database,
-suspect columns judged from products with the data), with numeric
-variables shifted when that is an exact transform of the design (so that
-\code{x + 1e7} keeps its accuracy). Coefficients, covariance, residual
-standard error, degrees of freedom, \code{logLik()}, \code{AIC()}, \code{BIC()} and
-\code{summary()} are those of \code{\link[=lm]{lm()}} on the same rows, up to rounding.
+\section{Results}{
 
-Results that have one value per row are tables in the database (names of
-temporary views, of class \code{xtx_remote_table}, with all the columns of the
-remote data): \code{fitted(fit)} (columns \code{.fitted} and \code{.resid}; with
-\code{na.exclude}, the rows with missing values too, with \code{NULL}), and
-\code{predict(fit)} or
-\code{predict(fit, newdata = con, table = ...)} (column \code{.fitted}; with
-\code{se.fit = TRUE}, \code{.se.fit}, and the attributes \code{df} and \code{residual.scale};
-with intervals, \code{.lwr} and \code{.upr}; from a rank-deficient fit, \code{NULL}
-where a prediction on new data is not estimable, with a warning),
-computed by the same code as in memory, in SQL.
-\code{residuals(fit)} returns the remote design of the fit with two more
-columns, \code{.fitted} and \code{.resid}, which can scale its rows: for
-heteroskedasticity-consistent and clustered standard errors,
+Coefficients, covariance, residual standard error, degrees of freedom,
+\code{logLik()}, \code{AIC()}, \code{BIC()} and \code{summary()} are those of \code{\link[=lm]{lm()}} or
+\code{\link[=glm]{glm()}} on the same rows, up to rounding. Each iteration of a GLM
+computes its products in the database.
 
-\if{html}{\out{<div class="sourceCode">}}\preformatted{R <- residuals(fit)
-meat_hc1 <- crossprod(R, DBI::SQL('".resid" * ".resid"') * R)
-scores <- colSums(".resid" * R, group = "cluster")
-meat_cl <- crossprod(scores)
-}\if{html}{\out{</div>}}
+Results with one value per row are remote columns of 'XtX', lazy SQL
+expressions over the rows of the fit's design (or of the design of
+\code{newdata}): \code{fitted()}, \code{residuals()} and \code{predict()} (with \code{se.fit = TRUE} or intervals, a list of such columns). Read them with
+\code{as.vector()}, with columns of the data that identify the rows with
+\code{as.data.frame(col, keep = "id")}, or store them with \code{with(D, col, compute = "table")}, where \code{D} is \code{fit$data$design} (or the design of
+\code{newdata}).
+}
 
-(with \code{bread <- vcov(fit) / sigma(fit)^2}, the HC1 covariance is
-\code{n / (n - k) * bread \%*\% meat_hc1 \%*\% bread}).
+\section{Differences from in-memory fits}{
 
-\strong{Differences from in-memory fits.}
 \itemize{
-\item \code{model.frame()} is not available for a remote fit, and \code{model} is
-ignored: the data stay in the database (\code{fit$data$design} is the
-remote design of the fit).
-\item Results with one value per row are tables in the database, not
-vectors: \code{fitted()} (\code{.fitted}, \code{.resid}), \code{predict()} (\code{.fitted};
-\code{se.fit} as a column \code{.se.fit} with attributes \code{df} and
-\code{residual.scale}, instead of a list), and \code{residuals()}, a remote
-design.
-\item These tables have no row order: rows are matched to the data through
-its columns, which every table keeps.
-\item \code{compress = "auto"} decides from other evidence than in memory (see
-\emph{Compression} in \link[xtx:design_remote]{xtx::design_remote}); the results are the same either way.
+\item Factor levels are learned from the rows with complete model variables,
+before \code{subset} and missing responses, weights or offsets drop rows,
+and every declared level of an \code{ENUM} column is kept. A level that no
+row of the fit has then gives an aliased (\code{NA}) coefficient, where
+\code{lm()} and \code{glm()} drop the level. The fitted values are the same.
+\item \code{fit$xlevels} is \code{NULL}; \code{fit$spec} holds the encoding for new data.
+\item At most one of the expressions of a fit (response, weights, offset,
+subset) can be one without a SQL translation, evaluated in R. With
+\code{engine = "sql"}, such an expression is an error.
+\item \code{na.action} is \code{na.omit} or \code{na.fail}.
+\item Results with one value per row are remote columns (see \emph{Results}).
 }
-}
-
-\section{GLMs}{
-
-\code{\link[=glm_xtx]{glm_xtx()}} accepts remote data like \code{\link[=lm_xtx]{lm_xtx()}}:
-\code{glm_xtx(y ~ x + f, binomial, con, table = "d", weights = w, offset = log(e))},
-with \code{weights} and \code{offset} column names, \code{DBI::SQL()} or R expressions
-over the columns, and \code{offset()} terms in the formula. The fit is the
-same code as in memory, on the remote methods
-of the products: with few design patterns (see \emph{Compression} in
-\link[xtx:design_remote]{xtx::design_remote}), the
-iterations run on the patterns; otherwise each iteration computes its
-products in the database. \code{predict(fit, newdata = con, table = ..., type = "response")}, \code{fitted()} and \code{residuals(fit, type = )} return a temporary view with a \code{.fitted} (and \code{.resid}) column next to
-the columns of the remote data. Fixed effects (\code{y ~ x | fe}, see
-\code{\link[=glm_xtx]{glm_xtx()}}) work remotely as in memory: each iteration's sums over
-rows are queries, the working weights and responses a temporary table.
 }
 
 \section{Memory}{
 
-A remote fit keeps the rows in the database. With fixed effects, R holds
-the sums within the levels of every FE but the largest, and the crosstab
-of the largest FE with those that have many levels (one entry per level
-of the largest FE and level of another that it meets, read in chunks):
-that grows with the levels of the largest FE, not with the rows. FE with
-few levels, such as years, stay out of it. The values of the largest FE
-are read at the end unless it has more than
-\code{getOption("xtx.fe_levels_max", 5e6)} levels.
-
-The rest is DuckDB's: its temporary tables and the scans of the data.
-Bound it with its memory limit, and give it a directory to spill to:
-
-\if{html}{\out{<div class="sourceCode">}}\preformatted{DBI::dbExecute(con, "SET memory_limit = '1GB'")
-DBI::dbExecute(con, "SET temp_directory = '/path/with/space'")
-}\if{html}{\out{</div>}}
-
-On Linux, the allocator of glibc keeps memory that DuckDB has freed
-(several hundred MB after one scan of a large Parquet file). Setting
+A remote fit keeps the rows in the database. On Linux, the allocator of
+glibc keeps memory that DuckDB has freed (several hundred MB after one
+scan of a large Parquet file). Setting
 \code{options(xtx.malloc_mmap_threshold = 131072)} before the fit (or the
 environment variable \code{MALLOC_MMAP_THRESHOLD_=131072} before R starts)
 returns it to the system; it applies to the whole R session.
@@ -134,6 +80,7 @@ if (requireNamespace("duckdb", quietly = TRUE)) {
     summary(fit)
     pois <- glm_xtx(k ~ x + f, poisson, con, table = "d")
     all.equal(coef(pois), coef(glm(k ~ x + f, poisson, d)))
+    head(as.vector(fitted(pois)))
     DBI::dbDisconnect(con)
 }
 }

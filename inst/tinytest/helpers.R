@@ -1,14 +1,12 @@
-# Shared helpers for the tests of xtx.fit (sourced by each test file; a copy
-# of those of xtx, with the helpers of the fits).
+# Shared helpers for the tests of xtx.fit (sourced by each test file).
 #
 # Test tiers. By default (R CMD check, CRAN, quick iterations) the suite
 # runs a fast tier: every feature in memory and on a DuckDB table (the SQL
 # backend). XTX_TESTS=full runs the full tier: also on Parquet
-# files, every case of the parity loops remotely (both compression modes,
-# all fixed-effect cases), the random-formula sweeps at full length and the
-# slow regression tests. Run it before every merge, the files in parallel
+# files, every case of the parity loops remotely, the random-formula sweeps
+# at full length and the slow regression tests. Run it before every merge, the files in parallel
 # (4 worker processes, each limited to a share of the threads):
-#   XTX_TESTS=full Rscript -e 'cl <- parallel::makeCluster(4); invisible(parallel::clusterEvalQ(cl, { library(xtx); library(xtx.fit); options(xtx.threads = max(1L, parallel::detectCores() %/% 4L)) })); tinytest::run_test_dir(normalizePath("inst/tinytest"), cluster = cl)'
+#   XTX_TESTS=full Rscript -e 'cl <- parallel::makeCluster(4); invisible(parallel::clusterEvalQ(cl, { library(XtX); library(xtx.fit); options(xtx.threads = max(1L, parallel::detectCores() %/% 4L)) })); tinytest::run_test_dir(normalizePath("inst/tinytest"), cluster = cl)'
 # or one file after another (slower):
 #   XTX_TESTS=full Rscript -e 'tinytest::run_test_dir("inst/tinytest")'
 # tests/tinytest.R (R CMD check) runs the files in parallel the same way;
@@ -27,9 +25,7 @@ remote_modes <- if (full_tests) c("sql", "parquet") else "sql"
 # earlier in the same process. Each call starts a new database and drops the
 # previous one, also when a file stopped before test_con_done(con), which
 # switches back and drops it, with the temporary tables (the package's, named
-# per process, in the connection's temp catalog). A
-# file that needs a connection of its own (test_query_counts.R counts every
-# statement) opens one with DBI::dbConnect().
+# per process, in the connection's temp catalog).
 if (!exists(".xtx_test_db", envir = globalenv(), inherits = FALSE)) {
     assign(".xtx_test_db", new.env(), envir = globalenv())
     reg.finalizer(get(".xtx_test_db", envir = globalenv()), function(e) {
@@ -142,105 +138,3 @@ fuzz_contrasts <- function(d) {
     if ("f2" %in% keep && stats::runif(1) < 0.5) out$f2 <- stats::contr.poly(nlevels(d$f2))
     out
 }
-
-# Remote fixture of the fixed-effects suites (test_fe.R, test_fe_glm.R):
-# write `d`, with a `.row` column (its row order), to table `name` of the
-# DuckDB connection `con` and to `name`.parquet in directory `dir`; return
-# the two sources, list(table, parquet).
-write_fe_source <- function(con, dir, d, name) {
-    d$.row <- seq_len(nrow(d))
-    DBI::dbWriteTable(con, name, d, overwrite = TRUE)
-    path <- file.path(dir, paste0(name, ".parquet"))
-    DBI::dbExecute(con, sprintf("COPY %s TO '%s' (FORMAT PARQUET)", name, path))
-    list(table = name, parquet = path)
-}
-
-# Count the SQL statements an expression sends to the database: every call
-# of DBI::dbGetQuery, dbExecute, dbSendQuery, dbSendStatement, dbWriteTable,
-# dbAppendTable and duckdb::duckdb_register, wherever it comes from (unlike
-# the option xtx.remote_debug, which only sees xtx_query()). A call
-# made while another traced call runs (a DBI method built on another
-# generic) is not counted again. Returns list(value, count); the functions
-# are untraced on exit, even on error.
-count_queries <- function(expr) {
-    ## (the temporary tables of earlier fits are dropped by finalizers: a
-    ## collection first, so that none runs, and is counted, during `expr`)
-    invisible(gc())
-    state <- new.env()
-    state$count <- 0L
-    state$depth <- 0L
-    enter <- function() {
-        if (state$depth == 0L) state$count <- state$count + 1L
-        state$depth <- state$depth + 1L
-    }
-    leave <- function() state$depth <- state$depth - 1L
-    fns <- list(DBI = c("dbGetQuery", "dbExecute", "dbSendQuery", "dbSendStatement",
-                        "dbWriteTable", "dbAppendTable"),
-                duckdb = "duckdb_register")
-    traced <- list()
-    on.exit(for (t in traced) suppressMessages(untrace(t[[2]], where = asNamespace(t[[1]]))))
-    for (pkg in names(fns)) for (f in fns[[pkg]]) {
-        suppressMessages(trace(f, tracer = as.call(list(enter)), exit = as.call(list(leave)), print = FALSE,
-                               where = asNamespace(pkg)))
-        traced[[length(traced) + 1L]] <- list(pkg, f)
-    }
-    value <- expr
-    list(value = value, count = state$count)
-}
-
-# What an expression sends to the database and what comes back: every call
-# of DBI::dbGetQuery, dbExecute, dbSendQuery, dbSendStatement, dbWriteTable,
-# dbAppendTable and duckdb::duckdb_register, wherever it comes from (the
-# package's xtx_query() and xtx_execute() end in the first two; the option
-# xtx.remote_debug only sees those). A call made while another traced call
-# runs (a DBI method built on another generic) is not recorded again.
-# Returns list(value, count = statements, log = one row per statement: `fn`,
-# `sql` (the statement, or the name of the table written), `rows` and `cols`
-# of the result fetched (0 for a statement that returns none) and
-# `up_rows`, `up_cols` of the data sent (dbWriteTable, dbAppendTable,
-# duckdb_register), fetched = sum(rows * cols), max_rows = the most rows
-# of one result). The functions are untraced on exit, even on error.
-record_queries <- function(expr) {
-    state <- new.env()
-    state$depth <- 0L
-    state$log <- list()
-    enter <- function() state$depth <- state$depth + 1L
-    leave <- function(fn, frame, value) {
-        state$depth <- state$depth - 1L
-        if (state$depth > 0L) return(invisible())
-        arg <- function(nm) tryCatch(get(nm, envir = frame, inherits = FALSE), error = function(e) NULL)
-        sql <- arg("statement") %||% arg("name")
-        sql <- if (is.character(sql) || inherits(sql, "SQL")) paste(as.character(sql), collapse = " ") else NA_character_
-        up <- if (fn %in% c("dbWriteTable", "dbAppendTable")) arg("value") else if (fn == "duckdb_register") arg("df")
-        got <- if (fn == "dbGetQuery" && is.data.frame(value)) dim(value) else c(0L, 0L)
-        state$log[[length(state$log) + 1L]] <- data.frame(
-            fn = fn, sql = sql, rows = got[1L], cols = got[2L],
-            up_rows = if (is.data.frame(up)) nrow(up) else 0L, up_cols = if (is.data.frame(up)) ncol(up) else 0L,
-            stringsAsFactors = FALSE)
-        invisible()
-    }
-    `%||%` <- function(a, b) if (is.null(a)) b else a
-    fns <- list(DBI = c("dbGetQuery", "dbExecute", "dbSendQuery", "dbSendStatement",
-                        "dbWriteTable", "dbAppendTable"),
-                duckdb = "duckdb_register")
-    traced <- list()
-    on.exit(for (t in traced) suppressMessages(untrace(t[[2]], where = asNamespace(t[[1]]))))
-    for (pkg in names(fns)) for (f in fns[[pkg]]) {
-        ## (the exit call is evaluated in the frame of the traced function:
-        ## its arguments and its value)
-        suppressMessages(trace(f, tracer = as.call(list(enter)),
-                               exit = as.call(list(leave, f, quote(environment()), quote(returnValue()))),
-                               print = FALSE, where = asNamespace(pkg)))
-        traced[[length(traced) + 1L]] <- list(pkg, f)
-    }
-    value <- expr
-    log <- if (length(state$log)) do.call(rbind, state$log)
-           else data.frame(fn = character(), sql = character(), rows = integer(), cols = integer(),
-                           up_rows = integer(), up_cols = integer(), stringsAsFactors = FALSE)
-    list(value = value, count = nrow(log), log = log, fetched = sum(as.numeric(log$rows) * log$cols),
-         max_rows = if (nrow(log)) max(log$rows) else 0L)
-}
-
-# The plan of a formula and training data, or of a fitted model (internal
-# to xtx; users reach plans through design_matrix(, newdata = )).
-plan_of <- function(...) get("xtx_plan_of", asNamespace("xtx"))(...)

@@ -58,15 +58,15 @@ xf_glm_cf <- function(k) {
     ## (or infinite) eta, exp(), dnorm(), pnorm() and the like are never NA
     ## or NaN either.
     link <- switch(k$link,
-        identity = list(fun = function(m) m, inv = function(e) e, me = function(e) col_const(e, 1)),
+        identity = list(fun = function(m) m, inv = function(e) e, me = function(e) xf_const(e, 1)),
         log = list(fun = function(m) log(m), inv = function(e) xf_pmax(exp(e), eps),
                    me = function(e) xf_pmax(exp(e), eps)),
         logit = list(fun = function(m) log(m / (1 - m)), inv = xf_c_logit_inv, me = xf_c_logit_mu_eta),
         probit = {
             thr <- -stats::qnorm(eps)
-            list(fun = function(m) col_math(m, "qnorm"),
-                 inv = function(e) col_math(xf_pmin(xf_pmax(e, -thr), thr), "pnorm"),
-                 me = function(e) xf_pmax(col_math(e, "dnorm"), eps))
+            list(fun = function(m) xf_qnorm(m),
+                 inv = function(e) xf_pnorm(xf_pmin(xf_pmax(e, -thr), thr)),
+                 me = function(e) xf_pmax(xf_dnorm(e), eps))
         },
         cloglog = list(fun = function(m) log(-log(1 - m)),
                        inv = function(e) xf_pmax(xf_pmin((-expm1(-exp(e))), 1 - eps), eps),
@@ -77,7 +77,7 @@ xf_glm_cf <- function(k) {
         cauchit = {
             thr <- -stats::qcauchy(eps)
             list(fun = function(m) xf_c_qcauchy(m),
-                 inv = function(e) col_math(xf_pmin(xf_pmax(e, -thr), thr), "pcauchy"),
+                 inv = function(e) xf_pcauchy(xf_pmin(xf_pmax(e, -thr), thr)),
                  me = function(e) xf_pmax(1 / (pi * (1 + e * e)), eps))
         },
         inverse = list(fun = function(m) 1 / m, inv = function(e) 1 / e, me = function(e) -1 / (e * e),
@@ -86,14 +86,14 @@ xf_glm_cf <- function(k) {
                     valid = function(e) is.finite(e) & e > 0),
         "1/mu^2" = list(fun = function(m) 1 / (m * m), inv = function(e) 1 / sqrt(e),
                         me = function(e) -1 / (2 * e^1.5), valid = function(e) is.finite(e) & e > 0))
-    variance <- switch(k$var, "1" = function(m) col_const(m, 1), "mu(1-mu)" = function(m) m * (1 - m),
+    variance <- switch(k$var, "1" = function(m) xf_const(m, 1), "mu(1-mu)" = function(m) m * (1 - m),
                        mu = function(m) m, "mu^2" = function(m) m * m, "mu^3" = function(m) m^3)
     validmu <- switch(k$validmu, none = NULL,
                       unit = function(m) is.finite(m) & m > 0 & m < 1,
                       unit_nf = function(m) !is.na(m) & m > 0 & m < 1,
                       positive = function(m) is.finite(m) & m > 0,
                       positive_nf = function(m) !is.na(m) & m > 0)
-    xlogx <- function(a, b) col_ifelse(a != 0, a * log(a / b), 0)
+    xlogx <- function(a, b) xf_ifelse(a != 0, a * log(a / b), 0)
     dev <- switch(k$devk,
         gaussian = function(y, m, w) w * ((y - m)^2),
         ## (fast ln where mu > 0 by construction, qpr8: the logit, probit,
@@ -104,15 +104,15 @@ xf_glm_cf <- function(k) {
                        function(y, m, w) xf_c_binomial_dev(y, m, w, positive = TRUE) else xf_c_binomial_dev,
         poisson = if (k$link == "log") function(y, m, w) xf_c_poisson_dev(y, m, w, positive = TRUE)
                   else xf_c_poisson_dev,
-        gamma = function(y, m, w) -2 * w * (log(col_ifelse(y == 0, 1, y / m)) - (y - m) / m),
-        qgamma = function(y, m, w) col_pmax(-2 * w * (log(col_ifelse(y == 0, 1, y) / m) - (y - m) / m), 0),
+        gamma = function(y, m, w) -2 * w * (log(xf_ifelse(y == 0, 1, y / m)) - (y - m) / m),
+        qgamma = function(y, m, w) xf_pmax(-2 * w * (log(xf_ifelse(y == 0, 1, y) / m) - (y - m) / m), 0),
         invgauss = function(y, m, w) w * ((y - m)^2) / (y * m^2))
     ## dev(y, mu, w) = w (sat(y) + a part linear in y): the part of the
     ## deviance that does not depend on mu (for compression)
     sat <- switch(k$devk, gaussian = NULL,
                   binomial = function(y) 2 * (xlogx(y, 1) + xlogx(1 - y, 1)),
                   poisson = function(y) 2 * (xlogx(y, 1) - y),
-                  gamma = , qgamma = function(y) -2 * log(col_ifelse(y == 0, 1, y)),
+                  gamma = , qgamma = function(y) -2 * log(xf_ifelse(y == 0, 1, y)),
                   invgauss = function(y) 1 / y)
     mustart <- switch(k$init,
         y = function(y, w, n, cb) y,
@@ -150,7 +150,7 @@ xf_glm_mu_eta <- function(cf, eta, mu) {
 
 
 ## A family object of stats::family as functions of columns: numeric vectors
-## in memory, xtx::design_column()s of a remote design (SQL expressions,
+## in memory, remote columns of 'XtX' (SQL expressions,
 ## evaluated in the database). This is how glm_xtx() runs one IRLS code on
 ## both backends. `family`: a family object.
 ##
@@ -184,7 +184,7 @@ xf_column_family <- function(family) {
     cf$loglik <- function(y, mu, w, m = NULL, disp = NULL) {
         switch(k$aic,
             binomial = xf_c_binomial_ll(m, y, w, mu),
-            poisson = w * col_ifelse(y == 0, -mu, y * log(mu) - mu - xf_lgamma_positive(y + 1)),
+            poisson = w * xf_ifelse(y == 0, -mu, y * log(mu) - mu - lgamma(y + 1)),
             Gamma = {
                 a <- 1 / disp
                 w * (-lgamma(a) - a * log(mu * disp) + (a - 1) * log(y) - y / (mu * disp))
@@ -203,26 +203,26 @@ xf_column_family <- function(family) {
 xf_c_logit_inv <- function(e) {
     if (!xf_is_column(e)) return(stats::binomial()$linkinv(e))
     eps <- .Machine$double.eps
-    col_ifelse(e < -30, eps / (1 + eps), col_ifelse(e > 30, (1 / eps) / (1 + 1 / eps), exp(e) / (1 + exp(e))))
+    xf_ifelse(e < -30, eps / (1 + eps), xf_ifelse(e > 30, (1 / eps) / (1 + 1 / eps), exp(e) / (1 + exp(e))))
 }
 
 xf_c_logit_mu_eta <- function(e) {
     if (!xf_is_column(e)) return(stats::binomial()$mu.eta(e))
-    col_ifelse(e > 30 | e < -30, .Machine$double.eps, exp(e) / ((1 + exp(e)) * (1 + exp(e))))
+    xf_ifelse(e > 30 | e < -30, .Machine$double.eps, exp(e) / ((1 + exp(e)) * (1 + exp(e))))
 }
 
 ## (`positive`: mu is in (0, 1) by construction, so that the logarithms,
-## reached only for y in (0, 1], take the fast ln of col_math())
+## reached only for y in (0, 1]; unused, kept for the callers)
 xf_c_binomial_dev <- function(y, mu, w, positive = FALSE) {
     if (!xf_is_column(y) && !xf_is_column(mu) && !xf_is_column(w)) return(stats::binomial()$dev.resids(y, mu, w))
-    lg <- if (positive) function(x) col_math(x, "log_positive") else log
-    xlogx <- function(a, b) col_ifelse(a != 0, a * lg(a / b), 0)
+    lg <- log
+    xlogx <- function(a, b) xf_ifelse(a != 0, a * lg(a / b), 0)
     2 * w * (xlogx(y, mu) + xlogx(1 - y, 1 - mu))
 }
 
 ## qcauchy (remotely through tan(): to rounding, where R uses tanpi())
 xf_c_qcauchy <- function(x) {
     if (!xf_is_column(x)) return(stats::qcauchy(x))
-    col_ifelse(x <= 0.5, -1 / tan(pi * x), 1 / tan(pi * (1 - x)))
+    xf_ifelse(x <= 0.5, -1 / tan(pi * x), 1 / tan(pi * (1 - x)))
 }
 

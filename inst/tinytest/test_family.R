@@ -3,9 +3,10 @@
 ## residuals, in memory and on remote columns; and how the response of a
 ## GLM is weighted.
 source("helpers.R")
-library(xtx)
+library(XtX)
 library(xtx.fit)
 nf <- asNamespace("xtx.fit")
+xf_remote_eval <- nf$xf_remote_eval
 xf_column_family <- nf$xf_column_family
 
 same <- function(a, b, tol = 1e-8) isTRUE(all.equal(as.vector(a), as.vector(b), tolerance = tol))
@@ -42,27 +43,27 @@ if (requireNamespace("duckdb", quietly = TRUE)) {
     d$yp <- rpois(n, exp(0.3 * d$x))
     con <- test_con()
     DBI::dbWriteTable(con, "d", d)
-    R <- design_matrix(~ x, con, table = "d")
+    R <- nf$xf_remote_init(design_matrix(~ x, con, table = "d"))
     for (fm in list(binomial("probit"), binomial(), poisson(), Gamma("log"))) {
         info <- paste("remote", fm$family, fm$link)
         cf <- xf_column_family(fm)
-        er <- 0.2 * design_column(R, "x")
+        er <- 0.2 * with(R, x)
         e <- 0.2 * d$x
         expect_true(same(sum(cf$linkinv(er)), sum(fm$linkinv(e)), 1e-12), info = paste(info, "linkinv"))
         expect_true(same(sum(cf$mu.eta(er)), sum(fm$mu.eta(e)), 1e-12), info = paste(info, "mu.eta"))
         yv <- if (fm$family == "binomial") "yb" else "yp"
         yy <- d[[yv]] + as.numeric(fm$family == "Gamma")
-        yr <- design_column(R, yv) + as.numeric(fm$family == "Gamma")
+        yr <- xf_remote_eval(R, as.name(yv), environment()) + as.numeric(fm$family == "Gamma")
         expect_true(same(sum(cf$dev(yr, cf$linkinv(er), 1)), sum(fm$dev.resids(yy, fm$linkinv(e), 1)), 1e-10),
                     info = paste(info, "dev"))
         v <- cf$valid(er, cf$linkinv(er))
-        if (!is.null(v)) expect_equal(unname(col_sums(!v)), 0, info = paste(info, "valid"))
+        if (!is.null(v)) expect_equal(nf$xf_sums(nf$xf_count(v, negate = TRUE)), 0, info = paste(info, "valid"))
     }
     test_con_done(con)
 }
 
-## The compression of a GLM is weighted only when weights are given (or a
-## two-column response gives trials), in memory as remotely
+## The columns of a GLM are weighted only when weights are given (or a
+## two-column response gives trials)
 kp <- xf_column_family(poisson())
 kb <- xf_column_family(binomial())
 mem_cols <- function(Y, w, k) {

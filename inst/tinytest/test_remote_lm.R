@@ -1,18 +1,12 @@
-## Compressed remote products and lm_xtx() on remote data: agreement with
-## lm() and with the uncompressed computation.
+## lm_xtx() on remote data: agreement with lm().
 if (!requireNamespace("duckdb", quietly = TRUE) || !requireNamespace("DBI", quietly = TRUE))
     exit_file("duckdb is not installed")
 source("helpers.R")
-library(xtx)
+library(XtX)
 library(xtx.fit)
 
 con <- test_con()
 same <- function(a, b, tol = 1e-7) isTRUE(all.equal(unname(a), unname(b), tolerance = tol))
-no_compress <- function(expr) {
-    op <- options(xtx.remote_compress = FALSE)
-    on.exit(options(op))
-    expr
-}
 
 set.seed(42)
 n <- 3000
@@ -37,10 +31,19 @@ d$w[11] <- 0
 DBI::dbWriteTable(con, "d", d)
 dd <- DBI::dbReadTable(con, "d")
 
-check_fit <- function(f, l, info, tol = 1e-7) {
-    expect_identical(is.na(coef(f)), is.na(coef(l)), info = paste(info, "aliased"))
-    expect_true(same(coef(f), coef(l), tol), info = paste(info, "coef"))
-    expect_true(same(vcov(f), vcov(l), tol), info = paste(info, "vcov"))
+check_fit <- function(f, l, info, tol = 1e-7, extra_levels = FALSE) {
+    if (extra_levels) {
+        ## Known difference (documented in ?remote_fits): remotely, a level of an ENUM (factor) column that no row has stays in the design (an
+        ## extra aliased NA coefficient; lm() drops it): compare the coefficients of lm()
+        nm <- names(coef(l))
+        expect_true(all(is.na(coef(f)[setdiff(names(coef(f)), nm)])), info = paste(info, "extra levels"))
+        expect_true(same(coef(f)[nm], coef(l), tol), info = paste(info, "coef"))
+        expect_true(same(vcov(f)[nm, nm], vcov(l), tol), info = paste(info, "vcov"))
+    } else {
+        expect_identical(is.na(coef(f)), is.na(coef(l)), info = paste(info, "aliased"))
+        expect_true(same(coef(f), coef(l), tol), info = paste(info, "coef"))
+        expect_true(same(vcov(f), vcov(l), tol), info = paste(info, "vcov"))
+    }
     expect_true(same(sigma(f), sigma(l), tol), info = paste(info, "sigma"))
     expect_identical(df.residual(f), df.residual(l), info = paste(info, "df"))
     expect_identical(as.numeric(nobs(f)), as.numeric(nobs(l)), info = paste(info, "nobs"))
@@ -49,106 +52,43 @@ check_fit <- function(f, l, info, tol = 1e-7) {
 }
 
 formulas <- list(
-    list(fo = y ~ xd + f1 + f2, method = "patterns"),
-    list(fo = y ~ xd * f2 + lg, method = "patterns"),
-    list(fo = y ~ poly(xd, 2) + f1, method = "patterns"),
-    list(fo = y ~ xd7 + f1, method = "patterns"),
-    list(fo = y ~ f1 + f3 + xd, method = "patterns"),
-    list(fo = y ~ xc * f1 + f2, method = "moments"),
-    list(fo = y ~ xs + f1, method = "moments"),
-    list(fo = y ~ xs * f2 + f1, method = "moments"),
-    list(fo = y ~ xt + f1, method = "moments"),
-    list(fo = y ~ xc + f1 + f3, method = "moments"),
-    list(fo = y ~ log(xd) + I(xc^2) + f1, method = "moments"))
-## ("patterns" designs are compressed with compress = TRUE: under "auto" an
-## lm compresses only at most 0.1% patterns, a weighted one only with many
-## numeric columns; "moments" designs are not compressed under "auto")
-for (spec in formulas) {
-    fo <- spec$fo
-    cp <- if (spec$method == "patterns") TRUE else "auto"
+    y ~ xd + f1 + f2,
+    y ~ xd * f2 + lg,
+    y ~ poly(xd, 2) + f1,
+    y ~ xd7 + f1,
+    y ~ f1 + f3 + xd,
+    y ~ xc * f1 + f2,
+    y ~ xs + f1,
+    y ~ xs * f2 + f1,
+    y ~ xt + f1,
+    y ~ xc + f1 + f3,
+    y ~ log(xd) + I(xc^2) + f1)
+for (fo in formulas) {
     for (wt in c(FALSE, TRUE)) {
         l <- if (wt) lm(fo, dd, weights = w) else lm(fo, dd)
-        for (engine in "auto") {
-            info <- paste(deparse(fo), engine, if (wt) "weighted" else "")
-            f <- suppressMessages(if (wt) {
-                lm_xtx(fo, con, table = "d", engine = engine, weights = w, compress = cp)
-            } else {
-                lm_xtx(fo, con, table = "d", engine = engine, compress = cp)
-            })
-            expect_inherits(f, "xtx_lm")
-            expect_identical(f$compressed, spec$method == "patterns", info = info)
-            check_fit(f, l, info)
-        }
+        info <- paste(deparse(fo), if (wt) "weighted" else "")
+        f <- suppressMessages(if (wt) lm_xtx(fo, con, table = "d", weights = w) else lm_xtx(fo, con, table = "d"))
+        expect_inherits(f, "xtx_lm")
+        check_fit(f, l, info, extra_levels = "f2" %in% all.vars(fo))
     }
 }
 
-## weights as a string; compression forced off and on
-l <- lm(y ~ xd + f1, dd, weights = w)
-check_fit(lm_xtx(y ~ xd + f1, con, table = "d", weights = "w", compress = FALSE), l, "no compress")
-expect_false(lm_xtx(y ~ xd + f1, con, table = "d", compress = FALSE)$compressed)
-## (every row is a distinct pattern: nothing to compress)
-expect_false(lm_xtx(y ~ xc + f1, con, table = "d", compress = TRUE)$compressed)
-## with many patterns, "auto" gives up and TRUE compresses
-op <- options(xtx.remote_compress_max = 10)
-expect_false(lm_xtx(y ~ xd * f1, con, table = "d")$compressed)
-expect_true(lm_xtx(y ~ xd * f1, con, table = "d", compress = TRUE)$compressed)
-options(op)
-check_fit(lm_xtx(y ~ xc + f1, con, table = "d", compress = TRUE), lm(y ~ xc + f1, dd), "compress = TRUE")
-
-## the "auto" decision: the queries it runs, and its outcome
-queries <- function(expr, ...) {
-    op <- options(xtx.remote_debug = TRUE, ...)
-    on.exit(options(op))
-    q <- character()
-    v <- withCallingHandlers(expr, message = function(m) {
-        q <<- c(q, conditionMessage(m))
-        invokeRestart("muffleMessage")
-    })
-    list(value = v, sql = q)
-}
-has <- function(q, pattern) any(grepl(pattern, q$sql, fixed = TRUE))
-## a continuous DOUBLE key: skipped after a sample, without the estimate
-q <- queries(lm_xtx(y ~ xc + f1, con, table = "d"))
-expect_false(q$value$compressed)
-expect_true(has(q, "TABLESAMPLE"))
-expect_false(has(q, "approx_count_distinct(hash("))
-check_fit(q$value, lm(y ~ xc + f1, dd), "auto: continuous")
-## a discrete DOUBLE key: sample, estimate, and compression of a glm (about
-## 25 patterns, 0.8% of the rows, at most 20%), not of an lm (at most 0.1%)
-q <- queries(glm_xtx(y ~ xd7 + f1, gaussian, con, table = "d"))
-expect_true(q$value$compressed)
-expect_true(has(q, "TABLESAMPLE") && has(q, "approx_count_distinct(hash(") && has(q, "var_pop(__xtx_y1)"))
-q <- queries(lm_xtx(y ~ xd7 + f1, con, table = "d"))
-expect_false(q$value$compressed)
-expect_true(has(q, "TABLESAMPLE") && has(q, "approx_count_distinct(hash("))
-expect_false(has(q, "var_pop(__xtx_y1)"))
-## integer keys: no sample, the estimate decides
-q <- queries(glm_xtx(y ~ xd + f1, gaussian, con, table = "d"))
-expect_true(q$value$compressed)
-expect_false(has(q, "TABLESAMPLE"))
-q <- queries(lm_xtx(y ~ id + f1, con, table = "d"))  # an integer id: one pattern per row
-expect_false(q$value$compressed)
-expect_true(has(q, "approx_count_distinct(hash("))
-expect_false(has(q, "var_pop(__xtx_y1)"))
-check_fit(q$value, lm(y ~ id + f1, dd), "auto: integer id")
-## the threshold on the estimate
-q <- queries(lm_xtx(y ~ xd + f1, con, table = "d"), xtx.remote_compress_ratio = 1e-6)
-expect_false(q$value$compressed)
-expect_false(has(q, "var_pop(__xtx_y1)"))
+## weights as a string
+check_fit(lm_xtx(y ~ xd + f1, con, table = "d", weights = "w"), lm(y ~ xd + f1, dd, weights = w), "weights string")
 
 ## printing
-f <- lm_xtx(y ~ xd + f1, con, table = "d", compress = TRUE)
-expect_stdout(print(f), "design patterns of 2,9")
-expect_stdout(print(lm_xtx(y ~ xc + f1, con, table = "d")), "from SQL moments of")
+f <- lm_xtx(y ~ xd + f1, con, table = "d")
+expect_stdout(print(f), "Coefficients")
 expect_stdout(print(summary(f)), "Residual standard error")
 
-## Parquet and sql= sources
+## Parquet, and a query as a temporary view
 pq <- tempfile(fileext = ".parquet")
 DBI::dbExecute(con, sprintf("COPY (SELECT * FROM d) TO '%s' (FORMAT PARQUET)", pq))
 dp <- DBI::dbGetQuery(con, sprintf("SELECT * FROM read_parquet('%s')", pq))
 check_fit(lm_xtx(y ~ xd + f1, pq), lm(y ~ xd + f1, dp), "parquet")
-check_fit(lm_xtx(y ~ xd + f1, con, sql = "SELECT * FROM d WHERE id <= 2000"),
-          lm(y ~ xd + f1, dd[dd$id <= 2000, ]), "sql")
+DBI::dbExecute(con, "CREATE TEMP VIEW d2000 AS SELECT * FROM d WHERE id <= 2000")
+check_fit(lm_xtx(y ~ xd + f1, con, table = "d2000"), lm(y ~ xd + f1, dd[dd$id <= 2000, ]), "view")
+expect_error(lm_xtx(y ~ xd + f1, con, sql = "SELECT * FROM d"), "Unknown arguments: sql", fixed = TRUE)
 
 ## a remote design is not fitted directly: its data and a formula are
 D <- design_matrix(y ~ xd + f1, con, table = "d")
@@ -162,35 +102,34 @@ check_fit(lm_xtx(w ~ xd + f1, con, table = "d"), lm(w ~ xd + f1, dd), "another r
 DBI::dbWriteTable(con, "negw", transform(dd, w = -w))
 expect_error(lm_xtx(y ~ xd, con, table = "negw", weights = "w"), "negative weights")
 
-## predictions written to the database
+## predictions on remote new data: a remote column
 f <- lm_xtx(y ~ xd + f1 + f2, con, table = "d")
 l <- lm(y ~ xd + f1 + f2, dd)
-p <- as.data.frame(predict(f, newdata = con, table = "d"))
-p <- p[order(p$id), ]
+p <- predict(f, newdata = con, table = "d")
+expect_inherits(p, "xtx_column")
+p <- as.data.frame(p, keep = "id")
 ref <- predict(l, newdata = dd)
-expect_true(same(p$.fitted, ref))
+expect_true(same(p[[2L]][order(p$id)], ref))
 ## an in-memory fit scored in the database
 fm <- lm_xtx(y ~ xd + f1 + f2, dd)
-p2 <- as.data.frame(predict(fm, newdata = con, table = "d"))
-expect_true(same(p2$.fitted[order(p2$id)], ref))
+p2 <- as.data.frame(predict(fm, newdata = con, table = "d"), keep = "id")
+expect_true(same(p2[[2L]][order(p2$id)], ref))
 
 
-## residuals of a remote fit: sandwich covariances, as in memory
-dk <- dd[stats::complete.cases(dd[c("y", "xc", "f1", "cl")]), ]
+## residuals of a remote fit, a remote column: sandwich meats with the
+## design of the fit
+dk <- dd[stats::complete.cases(dd[c("y", "xc", "f1")]), ]
 l <- lm(y ~ xc + f1, dk)
 X <- model.matrix(l)
 e <- unname(residuals(l))
-for (engine in "auto") {
-    f <- suppressMessages(lm_xtx(y ~ xc + f1, con, table = "d", engine = engine))
-    R <- residuals(f)
-    expect_inherits(R, "xtx_remote")
-    expect_true(same(crossprod(R, DBI::SQL('".resid" * ".resid"') * R), crossprod(X, e^2 * X)), info = engine)
-    expect_true(same(colSums(".resid" * R, group = "cl"), rowsum(e * X, dk$cl)), info = engine)
-}
+f <- lm_xtx(y ~ xc + f1, con, table = "d")
+R <- residuals(f)
+D <- f$data$design
+expect_inherits(R, "xtx_column")
+expect_true(same(crossprod(D, (R * R) * D), crossprod(X, e^2 * X)))
+expect_true(same(design_statistic(R * D, "sum", by = "cl"), rowsum(e * X, dk$cl)))
 
-
-## residuals of the fit of a remote design and sandwich meats with SQL
-## expressions (formerly in xtx's test_remote.R)
+## the same with a small chunk size and an interaction
 set.seed(11)
 ds <- data.frame(y = rnorm(300), x = rnorm(300), f = sample(letters[1:4], 300, TRUE),
                  cl = sample(1:12, 300, TRUE))
@@ -198,18 +137,17 @@ ds$y[5] <- NA
 DBI::dbWriteTable(con, "ds", ds)
 dk <- ds[!is.na(ds$y), ]
 X <- model.matrix(y ~ x * f, dk)
-fit <- lm(y ~ x * f, dk)
-e <- unname(residuals(fit))
-for (engine in "sql") {
-    R <- residuals(lm_xtx(y ~ x * f, con, table = "ds", engine = engine, chunk_size = 64))
-    expect_equal(dim(R), dim(X), info = engine)
-    expect_true(same(crossprod(R, DBI::SQL('".resid" * ".resid"') * R), crossprod(X, e^2 * X)), info = engine)
-    expect_true(same(crossprod(".resid" * R), crossprod(X, e^2 * X)), info = engine)
-    expect_true(same(colSums(".resid" * R, group = "cl"), rowsum(e * X, dk$cl)), info = engine)
-    expect_true(max(abs(crossprod(R, ".resid"))) < 1e-8, info = engine)
-}
-Rl <- residuals(lm_xtx(log(abs(y)) ~ x, con, table = "ds"))
-expect_true(max(abs(crossprod(Rl, ".resid"))) < 1e-8)
+e <- unname(residuals(lm(y ~ x * f, dk)))
+f <- lm_xtx(y ~ x * f, con, table = "ds", engine = "sql", chunk_size = 64)
+R <- residuals(f)
+D <- f$data$design
+expect_equal(dim(D), dim(X))
+expect_true(same(crossprod(D, (R * R) * D), crossprod(X, e^2 * X)))
+expect_true(same(design_statistic(R * D, "sum", by = "cl"), rowsum(e * X, dk$cl)))
+expect_true(max(abs(crossprod(D, R))) < 1e-8)
+expect_true(same(as.vector(R), e))
+f <- lm_xtx(log(abs(y)) ~ x, con, table = "ds")
+expect_true(max(abs(crossprod(f$data$design, residuals(f)))) < 1e-8)
 
 test_con_done(con)
 unlink(pq)

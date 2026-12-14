@@ -1,51 +1,25 @@
-#' xtx.fit: linear and generalized linear models on 'xtx' design matrices
+#' xtx.fit: linear and generalized linear models on 'XtX' design matrices
 #'
-#' [lm_xtx()] and [glm_xtx()] fit linear and generalized linear models, with
-#' or without absorbed fixed effects (`y ~ x | fe1 + fe2`), from the
-#' products of the design matrices of 'xtx' ([xtx::design_matrix()]),
-#' without forming the dense model matrix. Results match [stats::lm()],
-#' [stats::glm()], [fixest::feols()] and [fixest::feglm()] up to rounding.
-#' The same code fits data frames, design matrices and remote data (DuckDB
-#' tables or queries, Parquet files; see [remote_fits]).
+#' [lm_xtx()] and [glm_xtx()] fit linear and generalized linear models from
+#' the products of the design matrices of 'XtX' ([XtX::design_matrix()]),
+#' without forming the dense model matrix. Results match [stats::lm()] and
+#' [stats::glm()] up to rounding. The same code fits data frames, design
+#' matrices and remote data (DuckDB tables, Parquet files; see
+#' [remote_fits]).
 #'
 #' The package holds everything that is about fitting: the input stage,
-#' weighted least squares, the absorption of fixed effects, GLM families as
-#' functions of columns and the fits themselves. It reaches 'xtx' only
-#' through its documented, exported functions: the design matrices, their
-#' products and decompositions, the columns and groupings, the model frames
-#' ([xtx::design_frame()]) and the compression of rows that share a design
-#' pattern ([xtx::design_patterns()]).
+#' weighted least squares, GLM families as functions of columns and the
+#' fits themselves. It reaches 'XtX' only through its documented, exported
+#' functions: [XtX::design_matrix()], the base R methods of designs and
+#' columns ([XtX::design_methods]: products, `qr()`, `with()`, row
+#' subsets), [XtX::design_statistic()], [XtX::design_groups()] and
+#' [XtX::quadratic_diagonal()].
 #' @useDynLib xtx.fit, .registration = TRUE, .fixes = "C_"
 #' @keywords internal
+#' @importFrom XtX design_groups design_matrix design_statistic quadratic_diagonal qr.coef
+#' @importMethodsFrom XtX rowSums
+#' @import stats
 "_PACKAGE"
 
-#' @importFrom xtx col_compute col_const col_ifelse col_math col_pmax
-#'   col_pmin col_sums design_center design_column design_columns
-#'   design_group_sums design_groups design_key design_matrix design_moments
-#'   design_output design_patterns design_resolve design_subset design_threads
-#'   group_crosstab group_lookup group_nested group_sums key_codes
-#'   pivoted_chol quadratic_diagonal
-#' @importMethodsFrom xtx rowSums
-#' @import stats
 NULL
 
-## Small helpers that 'xtx' has under the same names (xtx_*): tests of the
-## kinds of columns and groupings, and messages.
-
-## a column of a remote design
-xf_is_column <- function(x) inherits(x, "xtx_column")
-
-## a grouping as integer codes (those of xf_fe_rows())
-xf_is_codes <- function(x) inherits(x, "xtx_codes")
-
-## a plain double vector: the kernels read it directly, without coercion
-xf_plain <- function(x) is.double(x) && is.null(attributes(x))
-
-## a grouping in memory whose codes the kernels read directly (an integer
-## vector without attributes; the kernels that index by code check that the
-## codes are in 1..G)
-xf_plain_codes <- function(g) xf_is_codes(g) && is.integer(g$codes) && is.null(attributes(g$codes))
-
-xf_scale_length_msg <- function(n) {
-    sprintf("A design matrix can only be scaled by a number or a numeric vector of length %d (one value per row).", n)
-}

@@ -2,9 +2,8 @@
 ## `offset`, `start` or `control` change, the fit runs again on the design
 ## and response it kept (`model = TRUE`), without rebuilding the design or
 ## copying rows: a bootstrap replicate is `update(fit, weights = counts)`.
-## Anything else (a new formula or data, fixed effects, a remote design, a
-## clustered covariance given as a formula, or a fit without its design)
-## falls back to stats::update.default(), which evaluates the call again.
+## Anything else (a new formula or data, a remote design, or a fit without
+## its design) falls back to stats::update.default(), which evaluates the call again.
 
 #' Update a fit, reusing its design
 #'
@@ -37,7 +36,7 @@ update.xtx_fit <- function(object, formula., ..., evaluate = TRUE) {
     }
     old <- object$call
     cl <- old
-    drop <- c("data", "subset", "na.action", "contrasts", "table", "sql", "engine", "chunk_size")
+    drop <- c("data", "subset", "na.action", "contrasts", "table", "engine", "chunk_size")
     cl[intersect(names(cl), drop)] <- NULL
     cl$formula <- quote(.xf_design)
     cl$y <- quote(.xf_y)
@@ -64,10 +63,7 @@ update.xtx_fit <- function(object, formula., ..., evaluate = TRUE) {
 ## Can update() reuse the design kept in `object`?
 xf_update_reuses <- function(object, no_formula, extras, evaluate) {
     keys <- names(extras)
-    vc <- object$call$vcov
     isTRUE(evaluate) && no_formula && length(extras) > 0L &&
         !is.null(keys) && all(nzchar(keys)) && all(keys %in% c("weights", "offset", "start", "control")) &&
-        inherits(object$data$design, "xtx_matrix") &&
-        !inherits(object, c("xtx_lm_fe", "xtx_glm_fe")) &&
-        !(is.call(vc) && identical(vc[[1L]], as.name("~")))
+        inherits(object$data$design, "xtx_matrix")
 }

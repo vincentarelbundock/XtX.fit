@@ -1,28 +1,25 @@
 Package: xtx.fit
 Type: Package
-Title: Linear and Generalized Linear Models on 'xtx' Design Matrices
+Title: Linear and Generalized Linear Models on 'XtX' Design Matrices
 Version: 0.0.1
-Date: 2026-11-26
+Date: 2026-12-14
 Authors@R: 
     person("Vincent", "Arel-Bundock", role = c("aut", "cre"),
            email = "vincent.arel-bundock@umontreal.ca",
            comment = c(ORCID = "0000-0003-2042-7063"))
-Description: Fits linear models and generalized linear models, with or
-    without absorbed fixed effects, on the design matrices of the 'xtx'
-    package, without forming the dense model matrix. Holds the fitting
-    layers themselves: the input stage, weighted least squares, families
-    as functions of columns and the absorption of fixed effects. Results match those of
-    'stats::lm()' up to rounding, and those of 'stats::glm()' and the
-    fixed-effects estimators of 'fixest' up to the convergence tolerance of
-    their iterations. The same code fits data in memory and remote
-    data (DuckDB tables or queries, Parquet files), with compression of rows
-    that share a design pattern.
+Description: Fits linear models and generalized linear models on the
+    design matrices of the 'XtX' package, without forming the dense model
+    matrix. Results match those of 'stats::lm()' up to rounding, and those
+    of 'stats::glm()' up to the convergence tolerance of its iterations. The
+    same code fits data in memory and remote data (DuckDB tables, Parquet
+    files).
 License: GPL (>= 2)
-URL: https://github.com/vincentarelbundock/xtx.fit
-BugReports: https://github.com/vincentarelbundock/xtx.fit/issues
+URL: https://github.com/vincentarelbundock/XtX.fit
+BugReports: https://github.com/vincentarelbundock/XtX.fit/issues
 Depends: R (>= 4.4.0)
-Imports: xtx, checkmate, Matrix, methods, stats
-Suggests: tinytest, DBI, duckdb, fixest, nlme, splines
+Imports: XtX, checkmate, stats
+Suggests: tinytest, DBI, duckdb, splines
+Remotes: vincentarelbundock/XtX/r
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
-Config/roxygen2/version: 8.1.1
+Config/roxygen2/version: 8.1.2

@@ -5,60 +5,30 @@ S3method(deviance,xtx_fit)
 S3method(df.residual,xtx_fit)
 S3method(family,xtx_glm)
 S3method(fitted,xtx_fit)
-S3method(fixest::fixef, xtx_glm_fe)
-S3method(fixest::fixef, xtx_lm_fe)
 S3method(formula,xtx_fit)
 S3method(logLik,xtx_fit)
 S3method(model.frame,xtx_fit)
-S3method(nlme::fixef, xtx_glm_fe)
-S3method(nlme::fixef, xtx_lm_fe)
 S3method(nobs,xtx_fit)
 S3method(predict,xtx_glm)
 S3method(predict,xtx_lm)
 S3method(print,summary.xtx_fit)
-S3method(print,xtx_fe_table)
 S3method(print,xtx_fit)
 S3method(residuals,xtx_glm)
 S3method(residuals,xtx_lm)
 S3method(sigma,xtx_lm)
-S3method(stats::napredict,xtx_remote_exclude)
-S3method(stats::naresid,xtx_remote_exclude)
 S3method(summary,xtx_fit)
 S3method(terms,xtx_fit)
 S3method(update,xtx_fit)
 S3method(vcov,xtx_fit)
-export(demean_xtx)
 export(glm_xtx)
 export(lm_xtx)
 import(stats)
-importFrom(xtx,
-  col_compute,
-  col_const,
-  col_ifelse,
-  col_math,
-  col_pmax,
-  col_pmin,
-  col_sums,
-  design_center,
-  design_column,
-  design_columns,
-  design_group_sums,
+importFrom(XtX,
   design_groups,
-  design_key,
   design_matrix,
-  design_moments,
-  design_output,
-  design_patterns,
-  design_resolve,
-  design_subset,
-  design_threads,
-  group_crosstab,
-  group_lookup,
-  group_nested,
-  group_sums,
-  key_codes,
-  pivoted_chol,
+  design_statistic,
+  qr.coef,
   quadratic_diagonal
 )
-importMethodsFrom(xtx,rowSums)
+importMethodsFrom(XtX,rowSums)
 useDynLib(xtx.fit, .registration = TRUE, .fixes = "C_")

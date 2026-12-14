@@ -15,11 +15,8 @@ glm_xtx(
   offset,
   control = list(),
   contrasts = NULL,
-  compress = "auto",
   model = TRUE,
   y = NULL,
-  vcov = "iid",
-  fixef.rm = "perfect_fit",
   ...
 )
 
@@ -33,22 +30,18 @@ glm_xtx(
 }
 \arguments{
 \item{formula}{A model formula, as in \code{\link[stats:glm]{stats::glm()}}, or a
-\code{\link[xtx:design_matrix]{xtx::design_matrix()}} (then give the response as \code{y}).}
+\code{\link[XtX:design_matrix]{XtX::design_matrix()}} (then give the response as \code{y}).}
 
 \item{family}{A family object, function or name, as in \code{\link[stats:glm]{stats::glm()}}.}
 
 \item{data, weights, na.action, start, offset, contrasts}{As in \code{\link[stats:glm]{stats::glm()}} (\code{na.action}: \code{na.omit}, \code{na.exclude} or
-\code{na.fail}; with fixed effects \code{na.omit} or \code{na.exclude}). With a design matrix, \code{weights} and \code{offset} are numeric
-vectors with one value per row, and \code{data}, \code{na.action} and \code{contrasts}
-do not apply. For remote data, \code{weights} and \code{offset} are column
-names, \code{DBI::SQL()} expressions or R expressions over the columns
-(evaluated in batches when they have no SQL translation), as in
-\code{\link[=lm_xtx]{lm_xtx()}}.}
+\code{na.fail} in memory; \code{na.omit} or \code{na.fail} for remote data). With a
+design matrix, \code{weights} and \code{offset} are numeric vectors with one
+value per row, and \code{data}, \code{na.action} and \code{contrasts} do not apply.
+For remote data, \code{weights} and \code{offset} are R expressions over the
+columns, as in \code{\link[=lm_xtx]{lm_xtx()}}.}
 
 \item{control}{A list of arguments of \code{\link[stats:glm.control]{stats::glm.control()}}.}
-
-\item{compress}{\code{"auto"}, \code{TRUE} or \code{FALSE}: fit on the design patterns
-(see Details).}
 
 \item{model}{Keep the model frame and its design matrix, for
 \code{\link[=residuals]{residuals()}}, \code{\link[=fitted]{fitted()}} and \code{\link[=predict]{predict()}} without \code{newdata}.}
@@ -57,19 +50,13 @@ names, \code{DBI::SQL()} expressions or R expressions over the columns
 vector, a factor, or a two-column matrix of successes and failures (as
 in \code{\link[=glm.fit]{glm.fit()}}).}
 
-\item{vcov}{With fixed effects: \code{"iid"} or a one-sided formula naming a
-cluster variable (\code{~firm}). Without fixed effects only \code{"iid"}.}
-
-\item{fixef.rm}{With fixed effects: \code{"perfect_fit"} (default),
-\code{"singleton"}, \code{"infinite_coef"} or \code{"none"}; see \emph{Fixed effects}.}
-
-\item{...}{For remote data: \code{table}, \code{sql}, \code{engine} and \code{chunk_size}; see
-\link[xtx:design_remote]{xtx::design_remote}. Otherwise not used.}
+\item{...}{For remote data: \code{table}, \code{engine} and \code{chunk_size}, as in
+\code{\link[XtX:design_matrix]{XtX::design_matrix()}}. Otherwise not used.}
 
 \item{object}{A fit of \code{glm_xtx()}.}
 
 \item{newdata}{A data frame of new observations, or remote data (a DuckDB
-connection with \code{table} or \code{sql}, or Parquet paths). Omitted,
+connection with \code{table}, or Parquet paths). Omitted,
 predictions are those of the fit's rows (which need \code{model = TRUE}).
 From a rank-deficient fit, predictions on new data that are not
 estimable are \code{NA}, with a warning.}
@@ -78,45 +65,28 @@ estimable are \code{NA}, with a warning.}
 means).}
 }
 \value{
-An object of class \code{c("xtx_glm", "xtx_fit")} (with fixed effects,
-\code{"xtx_glm_fe"} first): a list with, among others,
-\code{coefficients}, \code{deviance}, \code{null.deviance}, \code{aic}, \code{iter}, \code{converged},
-\code{boundary}, \code{df.residual}, \code{df.null}, \code{nobs}, \code{rank}, \code{cov.unscaled},
-\code{family}, \code{compressed}, \code{patterns}, \code{rows}, \code{spec}, \code{call} and \code{terms}.
+An object of class \code{c("xtx_glm", "xtx_fit")}: a list with, among
+others, \code{coefficients}, \code{deviance}, \code{null.deviance}, \code{aic}, \code{iter},
+\code{converged}, \code{boundary}, \code{df.residual}, \code{df.null}, \code{nobs}, \code{rank},
+\code{cov.unscaled}, \code{family}, \code{spec}, \code{call} and \code{terms}.
 }
 \description{
 \code{glm_xtx()} fits a generalized linear model by iteratively reweighted
 least squares (IRLS), like \code{\link[stats:glm]{stats::glm()}}, without forming the dense
-model matrix. It takes a formula and a data frame, a \code{\link[xtx:design_matrix]{xtx::design_matrix()}}
-and a response \code{y} (like \code{\link[stats:glm.fit]{stats::glm.fit()}}), or remote data (see
-\emph{Remote data} below).
+model matrix. It takes a formula and a data frame, a
+\code{\link[XtX:design_matrix]{XtX::design_matrix()}} and a response \code{y} (like \code{\link[stats:glm.fit]{stats::glm.fit()}}), or
+remote data (see \link{remote_fits}).
 }
 \details{
 \strong{Method.} The iterations are those of \code{\link[=glm.fit]{glm.fit()}}: starting values
 from \code{family$initialize} or \code{start}, a weighted least squares problem at
-each iteration, solved as \code{\link[=lm_xtx]{lm_xtx()}} solves it (the normal equations of
-the design with numeric variables centered, once for the fit; aliased
-columns by its rule, with tolerance \code{1e-9}), step halving when the
-deviance is not finite or the fitted values are invalid, the convergence
-rule \verb{|dev - dev_old| / (|dev| + 0.1) < epsilon}, and the same warnings
-(non-convergence, boundary, fitted probabilities numerically 0 or 1).
-The fit reaches the optimum of \code{glm()}, with the same degrees of freedom
-and the same aliased coefficients for columns that are exactly collinear
-(see \emph{Aliased columns} in \code{\link[=lm_xtx]{lm_xtx()}}). Both stop within \code{epsilon} of it,
-not at the same point: at the default \code{epsilon} coefficients agree to
-about \code{1e-4} standard errors, and to rounding as \code{epsilon} gets smaller.
-
-\strong{Compression.} Rows with the same design pattern and the same offset
-have the same fitted value. For every family that \code{glm_xtx()}
-supports, the deviance has the form
-\code{w * (a(y) + y * h(mu) + k(mu))}, so at fixed coefficients a pattern
-contributes to each iteration only through the sum of its prior weights
-and its weighted mean response, and to the deviance through a constant
-that is computed once. The fit then runs on the patterns, from their
-starting values, and reaches the optimum of the fit on every row (it
-runs on the rows when the starting values of the patterns are not valid
-and those of the rows are). The AIC, the dispersion and the null deviance
-are computed from the rows. \code{compress} works as in \code{\link[=lm_xtx]{lm_xtx()}}.
+each iteration, solved as \code{\link[=lm_xtx]{lm_xtx()}} solves it (the QR decomposition of
+'XtX', with \code{glm.fit()}'s tolerance \code{min(1e-7, epsilon / 1000)}), step
+halving when the deviance is not finite or the fitted values are
+invalid, the convergence rule \verb{|dev - dev_old| / (|dev| + 0.1) < epsilon}, and the same warnings (non-convergence, boundary, fitted
+probabilities numerically 0 or 1). The fit reaches the optimum of
+\code{glm()}, with the same degrees of freedom and the same aliased
+coefficients.
 
 \strong{Families.} The families of \link[stats:family]{stats::family}: \code{binomial}, \code{poisson},
 \code{gaussian}, \code{Gamma}, \code{inverse.gaussian}, \code{quasibinomial}, \code{quasipoisson}
@@ -127,71 +97,20 @@ families and links that also have a SQL translation, so that every fit
 works in memory and on remote data alike; other family objects are an
 error.
 
-\strong{Remote data.} \code{data} can be a DuckDB connection (with \code{table} or
-\code{sql}) or Parquet paths (see \link[xtx:design_remote]{xtx::design_remote}); \code{weights} and \code{offset}
-are then column names, \code{DBI::SQL()} or R expressions over the columns.
-The fit is the same code as in memory: its columns (response, weights,
-linear predictor, working weights) are SQL expressions, and its products
-with the design run in the database. See the section
-\emph{GLMs} of \link{remote_fits}.
-
-\strong{Fixed effects.} A formula \code{y ~ x | fe1 + fe2} absorbs fixed effects
-(FE), as \code{\link[fixest:feglm]{fixest::feglm()}} and \code{\link[fixest:fepois]{fixest::fepois()}}: each FE is a variable
-or an interaction \code{a^b}. The iterations are the same (starting values,
-step halving, deviance convergence rule and warnings), with the slopes
-and the FE values as parameters; the weighted least squares step of each
-iteration is the estimator of linear models with FE of \code{\link[=lm_xtx]{lm_xtx()}} (sums
-over rows, the largest FE eliminated exactly, the others solved densely
-or by conjugate gradients), so the dummies are never formed. The same
-code fits data in memory and remote data; remotely the largest FE stays
-in the database, with the values of the FE during the iterations (see
-\emph{Fixed effects} in \code{\link[=lm_xtx]{lm_xtx()}}).
-\itemize{
-\item Rows: rows with a missing value in the model, FE or cluster variables,
-or a zero weight, are dropped; then, iteratively, rows whose FE level
-the FE fit perfectly, as fixest's \code{fixef.rm}: \code{"perfect_fit"}
-(default) drops singletons and, when the inverse link maps onto
-(0, Inf) or (0, 1) (fixest's rule: log, logit, probit, cloglog links),
-levels whose response is all 0 or all 1 (their FE would be infinite);
-\code{"singleton"}, \code{"infinite_coef"} and \code{"none"} drop only the first, only
-the second, or nothing. \code{fit$nsingletons} and \code{fit$nperfect} count the
-rows dropped.
-\item Coefficients: the intercept is absorbed; a column collinear with the
-FE or earlier columns is \code{NA} (fixest's rule, \code{collin.tol = 1e-9}).
-\item Standard errors: \code{vcov = "iid"} (default: the inverse information of
-the last weighted least squares step, times the dispersion) or
-\code{vcov = ~cl} (clustered by one variable), with fixest's default small
-sample corrections, \code{(n - 1) / (n - K)} with \code{K} the number of slopes
-and FE parameters, and \code{G / (G - 1)} for clusters (FE nested in the
-clusters not counted in \code{K}).
-\item Methods: those of a \code{glm_xtx} fit (class \code{c("xtx_glm_fe", "xtx_glm")}); \code{logLik()}, \code{AIC()} and \code{BIC()} count the FE
-parameters; \code{fixef()} (the generic of fixest or nlme, when loaded)
-returns the FE values, also in \code{fit$fixef}, normalized as for
-\code{\link[=lm_xtx]{lm_xtx()}}; \code{predict()} gives the link or the response (\code{NA} for
-levels not in the fit); remotely, per-row results are tables. The in-sample
-methods read the training source when called.
-\code{fit$fe_iter} holds the iterations of conjugate gradients of each
-step (0 for a direct solve).
-\item Not supported with FE: \code{start}, \code{compress = TRUE} (compression is
-turned off), \code{na.action} other than \code{na.omit} and \code{na.exclude}, \code{.}
-in the formula, clustering by more than one variable, a design matrix
-as first argument.
-}
-
 \strong{What is kept.} As in \code{\link[=lm_xtx]{lm_xtx()}}: the coefficients, the unscaled
 covariance of the last weighted least squares problem (as in
-\code{\link[=summary.glm]{summary.glm()}}), the deviances, AIC, degrees of freedom,
-the number of iterations, and, with \code{model = TRUE}, the model frame and
-design, from which \code{\link[=residuals]{residuals()}}, \code{\link[=fitted]{fitted()}} and \code{\link[=predict]{predict()}} are
-recomputed.
+\code{\link[=summary.glm]{summary.glm()}}), the deviances, AIC, degrees of freedom, the number of
+iterations, and, with \code{model = TRUE}, the model frame and design, from
+which \code{\link[=residuals]{residuals()}}, \code{\link[=fitted]{fitted()}} and \code{\link[=predict]{predict()}} are recomputed.
 
 \strong{Methods.} \code{\link[=coef]{coef()}}, \code{\link[=vcov]{vcov()}} (\code{NA} for aliased coefficients, scaled
 by the dispersion), \code{\link[=summary]{summary()}} (coefficient table, dispersion, null and
 residual deviance, AIC, iterations), \code{\link[=predict]{predict()}} (\code{type = "link"} or
-\code{"response"}), \code{\link[=residuals]{residuals()}} (types \code{"deviance"},
-\code{"pearson"}, \code{"working"} and \code{"response"}), \code{\link[=fitted]{fitted()}}, \code{\link[=deviance]{deviance()}},
+\code{"response"}), \code{\link[=residuals]{residuals()}} (types \code{"deviance"}, \code{"pearson"},
+\code{"working"} and \code{"response"}), \code{\link[=fitted]{fitted()}}, \code{\link[=deviance]{deviance()}},
 \code{\link[=df.residual]{df.residual()}}, \code{\link[=nobs]{nobs()}}, \code{\link[=logLik]{logLik()}} (hence \code{\link[=AIC]{AIC()}} and \code{\link[=BIC]{BIC()}}),
-\code{\link[=family]{family()}}, \code{\link[=formula]{formula()}}, \code{\link[=terms]{terms()}}, \code{\link[=model.frame]{model.frame()}} and \code{print()}.
+\code{\link[=family]{family()}}, \code{\link[=formula]{formula()}}, \code{\link[=terms]{terms()}}, \code{\link[=model.frame]{model.frame()}}, \code{\link[=update]{update()}} and
+\code{print()}.
 
 \strong{Differences with \code{glm()}.} The result is not a \code{glm} object: it has
 no \code{qr}, \code{effects}, \code{residuals}, \code{fitted.values} or \code{weights}
@@ -200,33 +119,18 @@ components, so functions that expect those (such as \code{anova.glm()} or
 data alike; so \code{subset}, \code{etastart}, \code{mustart}, \code{method}, \code{x},
 \code{singular.ok = FALSE}, \code{na.action} other than \code{na.omit}, \code{na.exclude} and
 \code{na.fail}, and \code{se.fit} and \code{type = "terms"} in \code{predict()} are not
-supported. The null deviance of a
-fit with an offset and an intercept is refitted, as \code{glm()} does (also
-for a design matrix, where \code{glm.fit()} would not). Extra arguments do not
-go to \code{\link[=glm.control]{glm.control()}}: give \code{control = list(maxit = 50)}.
+supported. The null deviance of a fit with an offset and an intercept is
+refitted, as \code{glm()} does (also for a design matrix, where \code{glm.fit()}
+would not). Extra arguments do not go to \code{\link[=glm.control]{glm.control()}}: give \code{control = list(maxit = 50)}.
 }
 \examples{
 set.seed(1)
 n <- 2000
-d <- data.frame(x = rnorm(n), f = factor(sample(letters[1:4], n, TRUE)),
-                g = factor(sample(1:3, n, TRUE)))
+d <- data.frame(x = rnorm(n), f = factor(sample(letters[1:4], n, TRUE)))
 d$y <- rbinom(n, 1, plogis(d$x + as.integer(d$f) / 4))
 fit <- glm_xtx(y ~ x * f, binomial, d)
 all.equal(coef(fit), coef(glm(y ~ x * f, binomial, d)))
 all.equal(vcov(fit), vcov(glm(y ~ x * f, binomial, d)))
 summary(fit)
-
-## factors only: fitted on 12 patterns instead of 2000 rows
-d$k <- rpois(n, exp(0.5 + as.integer(d$g) / 3))
-fit <- glm_xtx(k ~ f * g, poisson, d)
-fit$patterns
-all.equal(deviance(fit), deviance(glm(k ~ f * g, poisson, d)))
-
 predict(fit, newdata = d[1:3, ], type = "response")
-
-## fixed effects
-panel <- data.frame(id = rep(1:100, each = 10), t = rep(1:10, 100), x = rnorm(1000))
-panel$y <- rpois(1000, exp(0.5 * panel$x + panel$id / 100))
-fe <- glm_xtx(y ~ x | id + t, poisson, panel, vcov = ~id)
-summary(fe)
 }

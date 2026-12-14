@@ -1,12 +1,11 @@
 ## Argument checks of lm_xtx() and glm_xtx(), on every path (a design
-## matrix, a formula, a formula with fixed effects), in one order:
+## matrix, a formula), in one order:
 ##
 ##  1. how the fit is called: with a design, no `data`, `subset`,
 ##     `na.action`, `contrasts` or unknown arguments; with a formula, no
 ##     `y` (xf_check_call());
 ##  2. with a formula, `na.action` (xf_check_na());
-##  3. the options of the fit (xf_check_fit_args()): `vcov`, `compress`,
-##     what FE do not support, `tol`, `model`.
+##  3. the options of the fit (xf_check_fit_args()): `tol`, `model`.
 ##
 ## The checks of the data (response, weights, offset: xf_check(),
 ## xf_glm_checks()) are not here: they are sums over the rows, computed in
@@ -42,34 +41,16 @@ xf_and <- function(x) {
     paste(paste(x[-length(x)], collapse = ", "), "and", x[length(x)])
 }
 
-## Step 2. `na.action`, given with a formula: the na.action functions that
-## remote data can apply, refused otherwise in memory too (na_action.R):
-## with fixed effects, na.omit or na.exclude; otherwise na.omit, na.exclude,
-## na.fail and, for a linear model (`glm = FALSE`), na.pass.
-xf_check_na <- function(na.action, fe, glm = FALSE) {
-    if (fe) xf_fe_na_kind(na.action) else xf_na_kind(na.action, c("omit", "exclude", "fail", if (!glm) "pass"))
+## Step 2. `na.action`, given with a formula: na.omit, na.exclude, na.fail
+## or, for a linear model (`glm = FALSE`), na.pass (na_action.R).
+xf_check_na <- function(na.action, glm = FALSE) {
+    xf_na_kind(na.action, c("omit", "exclude", "fail", if (!glm) "pass"))
     invisible()
 }
 
-## Step 3. `tol`: NULL for a GLM (its tolerance comes from `control`);
-## `fe`: whether the formula has fixed effects; `subset`: whether `subset`
-## was given and `start` its value (neither is supported with FE).
-xf_check_fit_args <- function(compress, model, tol = NULL, vcov = "iid", fe = FALSE,
-                              subset = FALSE, start = NULL) {
-    if (!fe && !identical(vcov, "iid"))
-        stop("`vcov` other than \"iid\" requires fixed effects (y ~ x | fe).", call. = FALSE)
-    xf_check_compress(compress)
-    if (fe) {
-        if (isTRUE(compress)) stop("`compress = TRUE` is not supported with fixed effects.", call. = FALSE)
-        if (subset) stop("`subset` is not supported with fixed effects.", call. = FALSE)
-        if (!is.null(start)) stop("`start` is not supported with fixed effects.", call. = FALSE)
-    }
+## Step 3. `tol`: NULL for a GLM (its tolerance comes from `control`).
+xf_check_fit_args <- function(model, tol = NULL) {
     if (!is.null(tol)) checkmate::assert_number(tol, lower = 0, finite = TRUE)
     checkmate::assert_flag(model)
     invisible()
-}
-
-xf_check_compress <- function(compress) {
-    if (!(isTRUE(compress) || isFALSE(compress) || identical(compress, "auto")))
-        stop("`compress` must be \"auto\", TRUE or FALSE.", call. = FALSE)
 }

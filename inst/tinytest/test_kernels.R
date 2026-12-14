@@ -2,14 +2,12 @@
 ## the R expressions they replace give, and the fused primitives
 ## (R/kernels.R) the same values on other vectors and on remote columns.
 source("helpers.R")
-library(xtx)
+library(XtX)
 library(xtx.fit)
-ns <- asNamespace("xtx")
 nf <- asNamespace("xtx.fit")
 ## (the layers of the fits are internal to xtx.fit: reached through its namespace)
 xf_c_irls_working <- nf$xf_c_irls_working
 clf <- function(nm) get(paste0("C_", nm), nf)
-cl <- function(nm) get(paste0("C_", nm), ns)
 
 set.seed(11)
 n <- 500L
@@ -26,30 +24,6 @@ r_ifelse <- function(test, yes, no) {
     out[i] <- if (length(yes) == 1L) yes else yes[i]
     out[is.na(test)] <- NA
     out
-}
-
-## residuals and moments of xf_fe_core()
-G <- c(7L, 4L)
-codes <- list(sample.int(7L, n, TRUE), sample.int(4L, n, TRUE))
-fe <- list(rnorm(7), rnorm(4))
-zz <- rnorm(n)
-xb <- rnorm(n)
-ww <- runif(n)
-for (wt in list(NULL, ww)) {
-    r <- .Call(clf("xf_fe_resid"), zz, xb, wt, fe, codes, G)
-    f <- xb + fe[[1L]][codes[[1L]]] + fe[[2L]][codes[[2L]]]
-    expect_identical(f, .Call(clf("xf_fe_fitted_add"), xb, fe, codes))
-    e <- zz - f
-    we <- if (is.null(wt)) e else wt * e
-    expect_identical(drop(r[[1L]]), we)
-    expect_identical(r[[3L]], sum(we * e))
-    for (k in 1:2) expect_identical(r[[2L]][[k]][, 1L],
-                                    unname(drop(rowsum(we, codes[[k]], reorder = TRUE))[as.character(seq_len(G[k]))]))
-    m <- .Call(cl("xtx_fe_moments"), zz, wt)
-    wz <- if (is.null(wt)) zz else wt * zz
-    sw <- if (is.null(wt)) n else sum(wt)
-    expect_identical(m[c(1L, 3L)], c(sum(wz * zz), sum(wz)))
-    expect_identical(m[4L], if (is.null(wt)) sum((zz - sum(wz) / sw)^2) else sum(wt * (zz - sum(wz) / sw)^2))
 }
 
 ## IRLS working columns, Poisson deviance, binomial log densities
@@ -92,7 +66,7 @@ expect_identical(.Call(clf("xf_binomial_ll"), tr, yb, W, p),
                                                  r_ifelse(kk > 0, kk * log(p), 0) +
                                                  r_ifelse(mm - kk > 0, (mm - kk) * log(1 - p), 0)))
 
-## The fused primitives (primitives_fused.R): the kernels on plain doubles,
+## The fused primitives (R/kernels.R): the kernels on plain doubles,
 ## the generic code on other vectors (here named ones) and on remote
 ## columns, with the same values
 nmd <- function(x) stats::setNames(x, seq_along(x))
@@ -107,99 +81,27 @@ expect_identical(nf$xf_c_poisson_dev(y, mu, W), .Call(clf("xf_poisson_dev"), y, 
 expect_identical(unname(nf$xf_c_poisson_dev(nmd(y), mu, W)), nf$xf_c_poisson_dev(y, mu, W))
 expect_identical(nf$xf_c_binomial_ll(tr, yb, W, p), .Call(clf("xf_binomial_ll"), tr, yb, W, p))
 expect_identical(unname(nf$xf_c_binomial_ll(nmd(tr), yb, W, p)), nf$xf_c_binomial_ll(tr, yb, W, p))
-## the fused primitives of the FE fits: the kernel on plain doubles and
-## codes. The residuals have generic code for fits without FE only (remote
-## columns; here named vectors), with the same values; with FE, columns or
-## codes that are not plain are an internal error (the input stage gives
-## plain ones in memory, and remote fits with FE have their own operator).
-## The fitted values have generic code with FE too (the methods on remote
-## data).
-gcodes <- Map(ns$xtx_c_codes, codes, G)
-gnamed <- lapply(gcodes, function(g) { g$codes <- nmd(g$codes); g })
-for (wt in list(NULL, ww)) {
-    m <- ns$xtx_c_moments(zz, wt, n)
-    expect_identical(m, .Call(cl("xtx_fe_moments"), zz, wt))
-    expect_identical(m[2L], if (is.null(wt)) 0 else sum(wt))
-    expect_equal(ns$xtx_c_moments(nmd(zz), wt, n), m, tolerance = 1e-15)
-    r <- nf$xf_c_fe_resid(zz, xb, wt, fe, gcodes)
-    expect_identical(r, .Call(clf("xf_fe_resid"), zz, xb, wt, fe, codes, G))
-    r0 <- nf$xf_c_fe_resid(zz, xb, wt, list(), list())
-    expect_identical(r0, .Call(clf("xf_fe_resid"), zz, xb, wt, list(), list(), integer(0)))
-    rg <- nf$xf_c_fe_resid(nmd(zz), xb, wt, list(), list())
-    expect_identical(unname(rg[[1L]]), drop(r0[[1L]]))
-    expect_identical(rg[[2L]], list())
-    expect_equal(rg[[3L]], r0[[3L]], tolerance = 1e-14)
-    expect_error(nf$xf_c_fe_resid(nmd(zz), xb, wt, fe, gcodes), "internal error")
-    expect_error(nf$xf_c_fe_resid(zz, xb, wt, fe, gnamed), "internal error")
-}
-fa <- nf$xf_c_fe_add(xb, fe, gcodes)
-expect_identical(fa, .Call(clf("xf_fe_fitted_add"), xb, fe, codes))
-expect_identical(unname(nf$xf_c_fe_add(nmd(xb), fe, gcodes)), fa)
-expect_identical(nf$xf_c_fe_add(xb, fe, gnamed), fa)
-expect_identical(nf$xf_c_fe_add(xb, list(), list()), xb)
-## (k columns: the generic code)
-expect_identical(nf$xf_c_fe_add(cbind(xb, xb), lapply(fe, function(v) cbind(v, 2 * v)), gcodes),
-                 cbind(xb, xb) + cbind(fe[[1L]][codes[[1L]]], 2 * fe[[1L]][codes[[1L]]]) +
-                 cbind(fe[[2L]][codes[[2L]]], 2 * fe[[2L]][codes[[2L]]]))
-## the rows per level: the counts of the coding when it gave them, else
-## counted from the codes
-for (k in 1:2) {
-    expect_identical(nf$xf_p_groupcount(gcodes[[k]]), as.double(tabulate(codes[[k]], G[k])))
-    expect_identical(nf$xf_p_groupcount(gcodes[[k]], 1:3), c(1, 2, 3))
-}
-## codes are checked before a kernel indexes by them (out of 1..G, NA)
-for (bad in list(c(codes[[1L]][-1L], 8L), c(codes[[1L]][-1L], 0L), c(codes[[1L]][-1L], NA))) {
-    expect_error(.Call(clf("xf_fe_resid"), zz, xb, NULL, fe, list(bad, codes[[2L]]), G), "outside 1..G")
-    expect_error(.Call(cl("xtx_fe_gsum"), bad, 7L, zz, 1L), "outside 1..G")
-    expect_error(.Call(cl("xtx_fe_crosstabs"), bad, list(codes[[2L]]), NULL, 7L, 4L, 1L), "outside 1..G")
-    expect_error(.Call(cl("xtx_fe_crosstabs"), codes[[2L]], list(bad), NULL, 4L, 7L, 1L), "outside 1..G")
-    expect_error(.Call(cl("xtx_fe_nested"), codes[[2L]], bad, 7L), "outside 1..G")
-    expect_error(.Call(cl("xtx_fe_recode"), bad, 7:1), "outside 1..G")
-    ## (lookups give NA)
-    expect_true(is.na(nf$xf_c_fe_add(xb, fe, list(ns$xtx_c_codes(bad, 7L), gcodes[[2L]]))[n]))
-}
-expect_error(.Call(cl("xtx_fe_gsum"), codes[[1L]] + 0, 7L, zz, 1L), "integer")
 if (requireNamespace("duckdb", quietly = TRUE)) {
     ## (no missing values: SQL NULL is NA, not NaN, and the kernels count NaN)
     Wp <- abs(W)
     Wp[!is.finite(Wp)] <- 0
     wp <- w
     wp[is.na(wp)] <- 0
-    df <- data.frame(zz = zz, xb = xb, w = wp, pw = Wp, eta = eta, mu = mu, y = y, v = v, me = me,
+    df <- data.frame(w = wp, pw = Wp, eta = eta, mu = mu, y = y, v = v, me = me,
                      tr = tr, yb = yb, p = p)
     con <- test_con()
     DBI::dbWriteTable(con, "fz", df)
-    R <- design_matrix(~ 1, con, table = "fz")
-    rc <- function(nm) ns$xtx_p_column(R, sprintf('CAST(s."%s" AS DOUBLE)', nm))
+    R <- nf$xf_remote_init(design_matrix(~ 1, con, table = "fz"))
+    rc <- function(nm) nf$xf_remote_eval(R, as.name(nm), environment())
     km <- xf_c_irls_working(Wp, eta, mu, y, 0, v, me)
-    for (tb in c(FALSE, TRUE)) {
-        kr <- xf_c_irls_working(rc("pw"), rc("eta"), rc("mu"), rc("y"), 0, rc("v"), rc("me"), table = tb)
-        expect_equal(ns$xtx_p_collect(kr[[1L]]), km[[1L]], tolerance = 1e-12)
-        expect_equal(ns$xtx_p_collect(kr[[2L]]), km[[2L]], tolerance = 1e-12)
-        expect_identical(kr[[3L]], km[[3L]])
-    }
-    expect_equal(ns$xtx_p_collect(nf$xf_c_poisson_dev(rc("y"), rc("mu"), rc("pw"))),
+    kr <- xf_c_irls_working(rc("pw"), rc("eta"), rc("mu"), rc("y"), 0, rc("v"), rc("me"))
+    expect_inherits(kr[[1L]], "xtx_column")
+    expect_equal(as.vector(kr[[1L]]), km[[1L]], tolerance = 1e-12)
+    expect_equal(as.vector(kr[[2L]]), km[[2L]], tolerance = 1e-12)
+    expect_identical(kr[[3L]], km[[3L]])
+    expect_equal(as.vector(nf$xf_c_poisson_dev(rc("y"), rc("mu"), rc("pw"))),
                  nf$xf_c_poisson_dev(y, mu, Wp), tolerance = 1e-12)
-    expect_equal(ns$xtx_p_collect(nf$xf_c_binomial_ll(rc("tr"), rc("yb"), rc("pw"), rc("p"))),
+    expect_equal(as.vector(nf$xf_c_binomial_ll(rc("tr"), rc("yb"), rc("pw"), rc("p"))),
                  nf$xf_c_binomial_ll(tr, yb, Wp, p), tolerance = 1e-12)
-    ## the fused primitives of the FE fits on remote columns
-    DBI::dbWriteTable(con, "fzc", data.frame(zz = zz, xb = xb, w = ww, c1 = codes[[1L]], c2 = codes[[2L]]))
-    RC <- design_matrix(~ 1, con, table = "fzc")
-    rcc <- function(nm) ns$xtx_p_column(RC, sprintf('CAST(s."%s" AS DOUBLE)', nm))
-    rcodes <- list(ns$xtx_c_codes(ns$xtx_p_column(RC, 's."c1"'), G[1L]),
-                   ns$xtx_c_codes(ns$xtx_p_column(RC, 's."c2"'), G[2L]))
-    for (wt in list(NULL, "w")) {
-        wm <- if (!is.null(wt)) ww
-        wr <- if (!is.null(wt)) rcc(wt)
-        expect_equal(ns$xtx_c_moments(rcc("zz"), wr, n), ns$xtx_c_moments(zz, wm, n), tolerance = 1e-12)
-        ## (the residuals of remote columns: without FE)
-        rr <- nf$xf_c_fe_resid(rcc("zz"), rcc("xb"), wr, list(), list())
-        rm <- nf$xf_c_fe_resid(zz, xb, wm, list(), list())
-        expect_equal(ns$xtx_p_collect(rr[[1L]]), drop(rm[[1L]]), tolerance = 1e-12)
-        expect_identical(rr[[2L]], list())
-        expect_equal(rr[[3L]], rm[[3L]], tolerance = 1e-12)
-        expect_error(nf$xf_c_fe_resid(rcc("zz"), rcc("xb"), wr, fe, rcodes), "internal error")
-    }
-    expect_equal(ns$xtx_p_collect(nf$xf_c_fe_add(rcc("xb"), fe, rcodes)), fa, tolerance = 1e-14)
     test_con_done(con)
 }

@@ -4,30 +4,29 @@
 \name{xtx.fit-package}
 \alias{xtx.fit}
 \alias{xtx.fit-package}
-\title{xtx.fit: linear and generalized linear models on 'xtx' design matrices}
+\title{xtx.fit: linear and generalized linear models on 'XtX' design matrices}
 \description{
-\code{\link[=lm_xtx]{lm_xtx()}} and \code{\link[=glm_xtx]{glm_xtx()}} fit linear and generalized linear models, with
-or without absorbed fixed effects (\code{y ~ x | fe1 + fe2}), from the
-products of the design matrices of 'xtx' (\code{\link[xtx:design_matrix]{xtx::design_matrix()}}),
-without forming the dense model matrix. Results match \code{\link[stats:lm]{stats::lm()}},
-\code{\link[stats:glm]{stats::glm()}}, \code{\link[fixest:feols]{fixest::feols()}} and \code{\link[fixest:feglm]{fixest::feglm()}} up to rounding.
-The same code fits data frames, design matrices and remote data (DuckDB
-tables or queries, Parquet files; see \link{remote_fits}).
+\code{\link[=lm_xtx]{lm_xtx()}} and \code{\link[=glm_xtx]{glm_xtx()}} fit linear and generalized linear models from
+the products of the design matrices of 'XtX' (\code{\link[XtX:design_matrix]{XtX::design_matrix()}}),
+without forming the dense model matrix. Results match \code{\link[stats:lm]{stats::lm()}} and
+\code{\link[stats:glm]{stats::glm()}} up to rounding. The same code fits data frames, design
+matrices and remote data (DuckDB tables, Parquet files; see
+\link{remote_fits}).
 }
 \details{
 The package holds everything that is about fitting: the input stage,
-weighted least squares, the absorption of fixed effects, GLM families as
-functions of columns and the fits themselves. It reaches 'xtx' only
-through its documented, exported functions: the design matrices, their
-products and decompositions, the columns and groupings, the model frames
-(\code{\link[xtx:design_frame]{xtx::design_frame()}}) and the compression of rows that share a design
-pattern (\code{\link[xtx:design_patterns]{xtx::design_patterns()}}).
+weighted least squares, GLM families as functions of columns and the
+fits themselves. It reaches 'XtX' only through its documented, exported
+functions: \code{\link[XtX:design_matrix]{XtX::design_matrix()}}, the base R methods of designs and
+columns (\link[XtX:design_methods]{XtX::design_methods}: products, \code{qr()}, \code{with()}, row
+subsets), \code{\link[XtX:design_statistic]{XtX::design_statistic()}}, \code{\link[XtX:design_groups]{XtX::design_groups()}} and
+\code{\link[XtX:quadratic_diagonal]{XtX::quadratic_diagonal()}}.
 }
 \seealso{
 Useful links:
 \itemize{
-  \item \url{https://github.com/vincentarelbundock/xtx.fit}
-  \item Report bugs at \url{https://github.com/vincentarelbundock/xtx.fit/issues}
+  \item \url{https://github.com/vincentarelbundock/XtX.fit}
+  \item Report bugs at \url{https://github.com/vincentarelbundock/XtX.fit/issues}
 }
 
 }

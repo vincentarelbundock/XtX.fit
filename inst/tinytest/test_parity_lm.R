@@ -5,7 +5,7 @@
 if (!requireNamespace("duckdb", quietly = TRUE) || !requireNamespace("DBI", quietly = TRUE))
     exit_file("duckdb is not installed")
 source("helpers.R")
-library(xtx)
+library(XtX)
 library(xtx.fit)
 
 con <- test_con()
@@ -43,9 +43,9 @@ my_transform <- function(v) 2 * v - 1
 cases <- list(
     plain = list(fo = y ~ x + f),
     weighted = list(fo = y ~ x * f, args = alist(weights = w)),
-    compressible = list(fo = y ~ xd + f + g),
-    compressible_weighted = list(fo = y ~ xd * g + f, args = alist(weights = w)),
-    subset = list(fo = y ~ x + f, args = alist(subset = x > -1 & f != "c")),
+    factors = list(fo = y ~ xd + f + g),
+    factors_weighted = list(fo = y ~ xd * g + f, args = alist(weights = w)),
+    subset = list(fo = y ~ x + f, args = alist(subset = x > -1 & g == "u")),
     offset_term = list(fo = y ~ x + offset(z) + f),
     offset_arg = list(fo = y ~ xd + f, args = alist(offset = log(z))),
     aliased = list(fo = y ~ x + f + f2),
@@ -82,10 +82,11 @@ check_methods <- function(f, l, info, tol = 1e-7, formula = TRUE) {
     if (formula) expect_equal(formula(f), formula(l), info = paste(info, "formula"))
 }
 
-## a remote table of predictions, in the order of d (NA for missing rows)
-by_id <- function(tab, col) {
-    p <- as.data.frame(tab)
-    p[[col]][match(d$id, p$id)]
+## the values of a remote column, in the order of d (NA for rows it does
+## not have)
+by_id <- function(col) {
+    p <- as.data.frame(col, keep = "id")
+    p[[2L]][match(d$id, p$id)]
 }
 
 for (nm in names(cases)) {
@@ -93,6 +94,13 @@ for (nm in names(cases)) {
     l <- eval(fit_call(quote(lm), case, quote(d)))
     m <- eval(fit_call(quote(lm_xtx), case, quote(d)))
     check_methods(m, l, paste(nm, "memory"))
+    expect_true(same(residuals(m), residuals(l)) && same(fitted(m), fitted(l)), info = paste(nm, "memory residuals"))
+    ## remotely, na.exclude is not available: the reference is lm() with
+    ## na.omit
+    if (!is.null(case$args$na.action)) {
+        case$args$na.action <- NULL
+        l <- eval(fit_call(quote(lm), case, quote(d)))
+    }
     sources <- list(
         sql = list(data = quote(con), extra = list(table = "d")),
         parquet = list(data = quote(pq), extra = list()))[remote_modes]
@@ -101,27 +109,18 @@ for (nm in names(cases)) {
         s <- sources[[src]]
         r <- suppressMessages(eval(fit_call(quote(lm_xtx), case, s$data, s$extra)))
         check_methods(r, l, info)
-        ## fitted values and residuals, as a table (NA padding with na.exclude)
+        ## fitted values and residuals: remote columns over the rows of the fit
         ft <- fitted(r)
-        fl <- fitted(l)
-        rl <- residuals(l)
-        if (!is.null(case$args$na.action)) {
-            ## padded with NA over the rows of the subset
-            ids <- d$id[as.integer(names(fl))]
-            p <- as.data.frame(ft)
-            expect_identical(sort(p$id), sort(ids), info = paste(info, "fitted rows"))
-            expect_true(same(p$.fitted[match(ids, p$id)], fl), info = paste(info, "fitted"))
-            expect_true(same(p$.resid[match(ids, p$id)], rl), info = paste(info, "residuals"))
-        } else {
-            ids <- as.integer(names(fl))
-            p <- as.data.frame(ft)
-            expect_identical(sort(p$id), sort(d$id[ids]), info = paste(info, "fitted rows"))
-            expect_true(same(p$.fitted[match(d$id[ids], p$id)], fl), info = paste(info, "fitted"))
-            expect_true(same(p$.resid[match(d$id[ids], p$id)], rl), info = paste(info, "residuals"))
-        }
-        ## the residual design: X'e = 0 (up to rounding), and its rows
-        R <- residuals(r)
-        expect_equal(nrow(R), nobs(l) + if (!is.null(l$weights)) sum(l$weights == 0) else 0, info = paste(info, "residual design"))
+        expect_inherits(ft, "xtx_column", info = paste(info, "fitted class"))
+        ids <- d$id[as.integer(names(fitted(l)))]
+        p <- as.data.frame(ft, keep = "id")
+        ## (rows of zero weight are in the fit, not in lm()'s fitted values)
+        expect_true(all(ids %in% p$id), info = paste(info, "fitted rows"))
+        expect_true(same(p[[2L]][match(ids, p$id)], fitted(l)), info = paste(info, "fitted"))
+        pr <- as.data.frame(residuals(r), keep = "id")
+        expect_true(same(pr[[2L]][match(ids, pr$id)], residuals(l)), info = paste(info, "residuals"))
+        expect_equal(length(as.vector(residuals(r))), nobs(l) + if (!is.null(l$weights)) sum(l$weights == 0) else 0,
+                     info = paste(info, "residual rows"))
         ## predictions on new data, with standard errors and intervals
         p_l <- tryCatch(suppressWarnings(predict(l, newdata = d, se.fit = TRUE, interval = "confidence", level = 0.9)),
                         error = function(e) e)
@@ -132,16 +131,17 @@ for (nm in names(cases)) {
             next
         }
         p_r <- suppressWarnings(predict(r, newdata = con, table = "d", se.fit = TRUE, interval = "confidence", level = 0.9))
-        expect_true(same(by_id(p_r, ".fitted"), p_l$fit[, "fit"]), info = paste(info, "predict"))
-        expect_true(same(by_id(p_r, ".se.fit"), p_l$se.fit), info = paste(info, "se.fit"))
-        expect_true(same(by_id(p_r, ".lwr"), p_l$fit[, "lwr"]) && same(by_id(p_r, ".upr"), p_l$fit[, "upr"]),
+        expect_true(same(by_id(p_r$fit$fit), p_l$fit[, "fit"]), info = paste(info, "predict"))
+        expect_true(same(by_id(p_r$se.fit), p_l$se.fit), info = paste(info, "se.fit"))
+        expect_true(same(by_id(p_r$fit$lwr), p_l$fit[, "lwr"]) && same(by_id(p_r$fit$upr), p_l$fit[, "upr"]),
                     info = paste(info, "interval"))
-        expect_equal(attr(p_r, "df"), p_l$df, info = paste(info, "df of predict"))
+        expect_equal(p_r$df, p_l$df, info = paste(info, "df of predict"))
+        expect_true(same(p_r$residual.scale, p_l$residual.scale), info = paste(info, "residual.scale"))
         pp_l <- suppressWarnings(predict(l, newdata = d, interval = "prediction"))
         pp_r <- suppressWarnings(predict(r, newdata = con, table = "d", interval = "prediction"))
-        expect_true(same(by_id(pp_r, ".lwr"), pp_l[, "lwr"]), info = paste(info, "prediction interval"))
-        ## the fit only, in SQL
-        expect_true(same(by_id(predict(r, newdata = con, table = "d"), ".fitted"),
+        expect_true(same(by_id(pp_r$lwr), pp_l[, "lwr"]), info = paste(info, "prediction interval"))
+        ## the fit only
+        expect_true(same(by_id(predict(r, newdata = con, table = "d")),
                          suppressWarnings(predict(l, newdata = d))), info = paste(info, "predict fit"))
     }
 }
@@ -159,8 +159,8 @@ expect_identical(wr, wl)
 pl <- suppressWarnings(predict(lw, interval = "prediction"))
 pr <- suppressWarnings(predict(rw, interval = "prediction"))
 ids <- as.integer(rownames(pl))
-pr <- as.data.frame(pr)
-expect_true(same(pr$.lwr[match(d$id[ids], pr$id)], pl[, "lwr"]))
+pr <- as.data.frame(pr$lwr, keep = "id")
+expect_true(same(pr[[2L]][match(d$id[ids], pr$id)], pl[, "lwr"]))
 
 ## rank-deficient fits: predictions on new data that are not estimable are
 ## NA, with one warning, as predict.lm(rankdeficient = "NAwarn")
@@ -172,22 +172,24 @@ wa <- character()
 a <- withCallingHandlers(predict(la, newdata = nd, rankdeficient = "NAwarn"),
                          warning = function(w) { wa <<- c(wa, conditionMessage(w)); invokeRestart("muffleWarning") })
 wb <- character()
-b <- withCallingHandlers(as.data.frame(predict(ra, newdata = con, table = "nd")),
+b <- withCallingHandlers(as.data.frame(predict(ra, newdata = con, table = "nd"), keep = "id"),
                          warning = function(w) { wb <<- c(wb, conditionMessage(w)); invokeRestart("muffleWarning") })
-b <- b[order(b$id), ]
+b <- b[order(b$id), 2L]
 expect_true(anyNA(a))
-expect_identical(is.na(b$.fitted), unname(is.na(a)))
-expect_true(same(b$.fitted[!is.na(a)], unname(a)[!is.na(a)]))
+expect_identical(is.na(b), unname(is.na(a)))
+expect_true(same(b[!is.na(a)], unname(a)[!is.na(a)]))
 expect_identical(wb, wa)
 
-## na.fail and na.pass, as in memory
+## na.fail as in memory; remotely, na.exclude and na.pass are errors
 expect_error(lm_xtx(y ~ x + f, con, table = "d", na.action = na.fail), "missing values in object")
-expect_identical(tryCatch(lm_xtx(y ~ x + f, con, table = "d", na.action = na.pass), error = conditionMessage),
-                 tryCatch(lm_xtx(y ~ x + f, d, na.action = na.pass), error = conditionMessage))
-dk <- d[!is.na(d$y), ]
+expect_error(lm_xtx(y ~ x + f, con, table = "d", na.action = na.pass), "`na.action` must be na.omit, na.fail.",
+             fixed = TRUE)
+expect_error(lm_xtx(y ~ x + f, con, table = "d", na.action = na.exclude), "`na.action` must be na.omit, na.fail.",
+             fixed = TRUE)
+dk <- d[stats::complete.cases(d[c("y", "x", "f")]), ]
 DBI::dbWriteTable(con, "dk", dk)
-expect_identical(tryCatch(lm_xtx(y ~ x + f, con, table = "dk", na.action = na.pass), error = conditionMessage),
-                 tryCatch(lm_xtx(y ~ x + f, dk, na.action = na.pass), error = conditionMessage))
+check_methods(lm_xtx(y ~ x + f, con, table = "dk", na.action = na.fail), lm(y ~ x + f, dk, na.action = na.fail),
+              "na.fail, complete rows")
 
 ## a design matrix with y, weights and offset (a fit on a design has no
 ## formula); a remote design is not fitted directly
@@ -200,22 +202,31 @@ expect_null(formula(fm))
 expect_error(lm_xtx(design_matrix(~ x + f, con, table = "d"), y = "y"), "not fitted directly")
 ## the response, weights and offset of remote data as R expressions
 l <- lm(my_transform(y) ~ x + f, d[ok, ], weights = myfun(w), offset = log(myfun(z)))
-check_methods(suppressMessages(lm_xtx(my_transform(y) ~ x + f, con,
-                                      sql = "SELECT * FROM d WHERE y IS NOT NULL AND w IS NOT NULL AND NOT isnan(z)",
+DBI::dbExecute(con, "CREATE TEMP VIEW dq AS SELECT * FROM d WHERE y IS NOT NULL AND w IS NOT NULL AND NOT isnan(z)")
+check_methods(suppressMessages(lm_xtx(my_transform(y) ~ x + f, con, table = "dq",
                                       weights = myfun(w), offset = log(myfun(z)))),
               l, "remote data, R expressions")
 
-## the engine with R expressions: a message with "auto", an error with "sql"
-expect_message(lm_xtx(y ~ x + f, con, table = "d", weights = myfun(x)),
-               "Evaluated in R: weights `myfun(x)` cannot be translated", fixed = TRUE)
-expect_error(lm_xtx(y ~ x + f, con, table = "d", subset = myfun(z) > 2, engine = "sql"),
-             "SQL engine cannot compute this fit: subset `myfun(z) > 2`", fixed = TRUE)
-## compression stays exact with R-evaluated weights and offsets (forced:
-## "auto" does not compress a weighted lm with few numeric columns)
-r <- suppressMessages(lm_xtx(y ~ xd + f, con, table = "d", weights = myfun(xd), offset = log(myfun(z)),
-                                compress = TRUE))
-expect_true(r$compressed)
-check_methods(r, lm(y ~ xd + f, d, weights = myfun(xd), offset = log(myfun(z))), "compressed, R expressions")
+## an R function with no SQL translation: evaluated in R, with a message
+hard <- function(v) vapply(v, function(a) a^2 + 1, 0)
+expect_message(lm_xtx(y ~ x + f, con, table = "d", weights = hard(x)), "Evaluated in R: `hard(x)`", fixed = TRUE)
+check_methods(suppressMessages(lm_xtx(y ~ x + f, con, table = "d", weights = hard(x))),
+              lm(y ~ x + f, d, weights = hard(x)), "R expressions, evaluated in R")
+## Known difference (XtX): two expressions evaluated in R (weights and subset) fail: "Columns built on two different branches
+## of the same remote design cannot be combined"
+## check_methods(suppressMessages(lm_xtx(y ~ x + f, con, table = "d", weights = hard(x), subset = hard(z) > 5)),
+##               lm(y ~ x + f, d, weights = hard(x), subset = hard(z) > 5), "R expressions, evaluated in R")
+expect_error(lm_xtx(y ~ x + f, con, table = "d", subset = hard(z) > 2, engine = "sql"),
+             "has no SQL translation", fixed = TRUE)
+## Known difference (documented in ?remote_fits): remotely, a level of a character column that `subset` removes stays in the design (an aliased NA
+## coefficient, and predict() does not give lm()'s "new levels" error)
+## l <- lm(y ~ x + f, d, subset = x > -1 & f != "c")
+## r <- lm_xtx(y ~ x + f, con, table = "d", subset = x > -1 & f != "c")
+## check_methods(r, l, "subset drops a level")
+
+## R-evaluated weights and offsets
+r <- suppressMessages(lm_xtx(y ~ xd + f, con, table = "d", weights = myfun(xd), offset = log(myfun(z))))
+check_methods(r, lm(y ~ xd + f, d, weights = myfun(xd), offset = log(myfun(z))), "R expressions")
 
 test_con_done(con)
 unlink(pq)

@@ -1,22 +1,17 @@
-## The methods of the fits, written once for linear models and GLMs, with or
-## without fixed effects (FE).
+## The methods of the fits, written once for linear models and GLMs.
 ##
-## A fit is a list of class "xtx_lm" or "xtx_glm" (before it, with FE,
-## "xtx_lm_fe" or "xtx_glm_fe"; after it "xtx_fit", on which most methods
-## dispatch), built by xf_fit() (lm.R). What the methods read:
+## A fit is a list of class "xtx_lm" or "xtx_glm" (after it "xtx_fit", on
+## which most methods dispatch), built by xf_fit() (lm.R). What the methods
+## read:
 ##  * `coefficients` (named by the columns of the design; NA where aliased),
 ##    `rank`, `df.residual`, `nobs` (the observations) and `rows` (the rows
 ##    of the data the fit started from);
 ##  * the covariance: `cov.unscaled`, that of the last least squares
-##    problem without its scale; `vcov_type` ("cluster":
-##    the covariance is `vcov_cluster`);
-##  * a linear model: `rss`, `sigma`, `sumlogw` and `mss` (with FE, `tss`
-##    and `tss_within`); a GLM: `family`, `deviance`, `null.deviance`, `aic`,
-##    `pearson` and `iter`;
-##  * with FE: `fixef` (the FE values), `fe_sizes`, `fe_dof`, `fe_levels`
-##    and `fe_vars`;
+##    problem without its scale;
+##  * a linear model: `rss`, `sigma`, `sumlogw` and `mss`; a GLM: `family`,
+##    `deviance`, `null.deviance`, `aic`, `pearson` and `iter`;
 ##  * `data`: the rows of the fit (its design and, as columns, the response,
-##    the weights, the offset and, with FE, the FE codes), for results with
+##    the weights and the offset), for results with
 ##    one value per row; `spec`, the design specification, for new data.
 
 ## ---- accessors ---------------------------------------------------------------
@@ -55,18 +50,6 @@ model.frame.xtx_fit <- function(formula, ...) {
     formula$model
 }
 
-## fixef(): the FE values, a list with one named vector per FE, normalized
-## with one level per connected set of levels at zero in every FE but the
-## largest (fixest's normalization differs: compare sums over FE, or
-## differences within a connected set of levels). The method is registered
-## for fixest's and nlme's fixef() generics when those packages are loaded,
-## without a dependency on them; the values are also `fit$fixef`.
-#' @rawNamespace S3method(fixest::fixef, xtx_lm_fe)
-#' @rawNamespace S3method(fixest::fixef, xtx_glm_fe)
-#' @rawNamespace S3method(nlme::fixef, xtx_lm_fe)
-#' @rawNamespace S3method(nlme::fixef, xtx_glm_fe)
-fixef.xtx_lm_fe <- fixef.xtx_glm_fe <- function(object, ...) object$fixef
-
 ## ---- covariance ----------------------------------------------------------------
 
 ## The dispersion of a GLM, as summary.glm() computes it (with its
@@ -93,14 +76,12 @@ xf_dispersion <- function(object, dispersion = NULL) {
     if (is.null(object$family)) return(list(value = object$sigma^2, est = TRUE, adj = 1))
     d <- if (is.null(dispersion)) xf_glm_dispersion(object) else list(value = dispersion, est = FALSE)
     n <- object$nobs
-    d$adj <- if (is.null(object$fixef)) 1 else (n - 1) / (n - object$rank - object$fe_dof)
+    d$adj <- 1
     d
 }
 
-## The covariance of the coefficients: clustered when the fit is, else the
-## unscaled covariance `U` times the scale `d` (xf_dispersion()).
+## The covariance of the coefficients: the unscaled covariance `U` times the scale `d` (xf_dispersion()).
 xf_vcov <- function(object, d = xf_dispersion(object), U = object$cov.unscaled) {
-    if (identical(object$vcov_type, "cluster")) return(object$vcov_cluster)
     U * (d$value * d$adj)
 }
 
@@ -117,7 +98,7 @@ vcov.xtx_fit <- function(object, complete = TRUE, ...) {
 ## (the FE parameters count; so does a dispersion that is estimated)
 #' @export
 logLik.xtx_fit <- function(object, ...) {
-    k <- object$rank + (object$fe_dof %||% 0L)
+    k <- object$rank
     if (is.null(object$family)) {
         N <- object$nobs
         val <- 0.5 * (object$sumlogw - N * (log(2 * pi) + 1 - log(N) + log(object$rss)))
@@ -125,16 +106,15 @@ logLik.xtx_fit <- function(object, ...) {
     }
     d <- object$family$dispersion
     if (if (is.null(d)) object$family$family %in% c("gaussian", "Gamma", "inverse.gaussian") else is.na(d)) k <- k + 1L
-    structure(k - object$aic / 2, nobs = if (is.null(object$fixef)) object$rows else object$nobs, df = k,
+    structure(k - object$aic / 2, nobs = object$rows, df = k,
               class = "logLik")
 }
 
 ## ---- summary and print -----------------------------------------------------------
 
-## The coefficient table (t tests when the scale is estimated, with
-## t(G - 1) for clustered fits, as fixest; z tests otherwise), with what
-## print() shows around it: for a linear model the R-squared of summary.lm()
-## (with FE those of fixest: also within the FE), for a GLM the dispersion.
+## The coefficient table (t tests when the scale is estimated, z tests
+## otherwise), with what print() shows around it: for a linear model the
+## R-squared of summary.lm(), for a GLM the dispersion.
 #' @export
 summary.xtx_fit <- function(object, dispersion = NULL, ...) {
     est <- object$coefficients
@@ -144,12 +124,11 @@ summary.xtx_fit <- function(object, dispersion = NULL, ...) {
     V <- xf_vcov(object, d, U)
     se <- sqrt(diag(V)[!aliased])
     stat <- est[!aliased] / se
-    df <- if (identical(object$vcov_type, "cluster")) object$G_cluster - 1L else object$df.residual
+    df <- object$df.residual
     coefs <- cbind(est[!aliased], se, stat, if (d$est) 2 * stats::pt(-abs(stat), df) else 2 * stats::pnorm(-abs(stat)))
     colnames(coefs) <- c("Estimate", "Std. Error", if (d$est) c("t value", "Pr(>|t|)") else c("z value", "Pr(>|z|)"))
     kept <- c("call", "terms", "family", "deviance", "aic", "contrasts", "df.residual", "null.deviance", "df.null",
-              "iter", "na.action", "compressed", "patterns", "rows", "method", "nobs", "sigma", "fe_sizes",
-              "nsingletons", "nperfect", "vcov_type", "cluster", "G_cluster")
+              "iter", "na.action", "rows", "nobs", "sigma")
     ans <- c(object[intersect(kept, names(object))],
              list(coefficients = coefs, aliased = aliased, df = c(object$rank, object$df.residual, length(est)),
                   cov.unscaled = U, cov.scaled = V),
@@ -164,11 +143,6 @@ xf_r2 <- function(object) {
     rss <- object$rss
     n <- object$nobs
     rdf <- object$df.residual
-    if (!is.null(object$fixef)) {
-        r2 <- 1 - rss / object$tss
-        return(list(r.squared = r2, adj.r.squared = 1 - (1 - r2) * (n - 1) / rdf,
-                    within.r.squared = if (object$tss_within > 0) 1 - rss / object$tss_within else NA_real_))
-    }
     int <- as.integer(object$intercept)
     p <- object$rank
     if (p == int) return(list(r.squared = 0, adj.r.squared = 0))
@@ -181,30 +155,12 @@ xf_r2 <- function(object) {
 ## 1234567 as "1,234,567" (counts in printed output)
 xf_fmt_count <- function(n) format(n, big.mark = ",", scientific = FALSE, trim = TRUE)
 
-## What a fit or its summary ran on, under its call: with FE, the
-## observations (with the rows removed), the FE and the standard errors;
-## otherwise the rows deleted for missing values; then the patterns of a
-## compressed fit, or how a remote fit was computed (`method`).
+## What a fit or its summary ran on, under its call: the rows deleted for
+## missing values.
 xf_print_header <- function(x) {
     if (!is.null(x$call)) cat("\nCall:\n", paste(deparse(x$call), sep = "\n", collapse = "\n"), "\n", sep = "")
     cat("\n")
-    if (!is.null(x$fe_sizes)) {
-        rm <- c(if (isTRUE(x$nsingletons > 0)) sprintf("%s singletons", xf_fmt_count(x$nsingletons)),
-                if (isTRUE(x$nperfect > 0)) sprintf("%s perfectly fit by the fixed effects", xf_fmt_count(x$nperfect)))
-        cat("Observations: ", xf_fmt_count(x$nobs), if (length(rm)) sprintf(" (removed: %s)", paste(rm, collapse = ", ")),
-            "\n", sep = "")
-        cat("Fixed effects: ", paste(sprintf("%s (%s)", names(x$fe_sizes), xf_fmt_count(x$fe_sizes)), collapse = ", "),
-            "\n", sep = "")
-        cat("Standard errors: ", if (identical(x$vcov_type, "cluster"))
-            sprintf("clustered by %s (%s clusters)", x$cluster, xf_fmt_count(x$G_cluster)) else "iid", "\n", sep = "")
-    } else if (nzchar(mess <- stats::naprint(x$na.action))) {
-        cat("(", mess, ")\n", sep = "")
-    }
-    if (isTRUE(x$compressed)) {
-        cat(sprintf("Fitted on %s design patterns of %s rows.\n", xf_fmt_count(x$patterns), xf_fmt_count(x$rows)))
-    } else if (!is.null(x$method)) {
-        cat(sprintf("Fitted from %s of %s rows.\n", x$method, xf_fmt_count(x$rows)))
-    }
+    if (nzchar(mess <- stats::naprint(x$na.action))) cat("(", mess, ")\n", sep = "")
 }
 
 #' @export
@@ -272,38 +228,21 @@ print.summary.xtx_fit <- function(x, digits = max(3L, getOption("digits") - 3L),
 ## ---- results with one value per row -------------------------------------------------
 
 ## The linear predictor of a fit on the rows of design x, without the
-## offset: X b (aliased coefficients count as zero; with FE the intercept is
-## absorbed), plus the FE values of the rows' levels (`keys`: per FE, codes,
-## or key columns matched to the levels of the fit).
-xf_eta <- function(object, x, keys = NULL) {
+## offset: X b (aliased coefficients count as zero).
+xf_eta <- function(object, x) {
     b <- object$coefficients
     b[is.na(b)] <- 0
-    beta <- unname(b)
-    if (!is.null(object$fixef)) {
-        beta <- numeric(ncol(x))
-        beta[match(names(b), colnames(x))] <- b
-    }
-    eta <- if (ncol(x) == 0L) col_const(x, 0) else xf_mult(x, beta)
-    if (is.null(object$fixef)) return(eta)
-    ## (values that stayed in the database, beyond xtx.fe_levels_max levels:
-    ## looked up there, at the rows' levels)
-    db <- vapply(object$fixef, inherits, NA, "xtx_fe_table")
-    if (any(db) && !inherits(x, "xtx_remote"))
-        stop("The values of a fixed effect of this fit are in the database (more levels than the option ",
-             "`xtx.fe_levels_max`): predictions need remote data on the same connection.", call. = FALSE)
-    for (k in which(db)) eta <- eta + xf_fe_lookup(x, object$fe_vars[[k]], object$fixef[[k]])
-    xf_c_fe_add(eta, object$fixef[!db], keys[!db])
+    if (ncol(x) == 0L) xf_const(x, 0) else xf_mult(x, unname(b))
 }
 
 ## The rows a method works on, with their linear predictor: those of the
 ## fit (`newdata` NULL: the data it kept, with the response `y` and the
 ## weights `w`) or those of new data (a data frame, or remote data with the
-## `table`, `sql`, `engine` and `chunk_size` of `dots`). Returns list(x
+## `table`, `engine` and `chunk_size` of `dots`). Returns list(x
 ## (the design), xb (the linear predictor without the offset), eta (with
 ## it), off, y, w, na_act). `what`: the caller, for the error of a fit
 ## without its data. One description for both backends.
 xf_rows <- function(object, newdata = NULL, na.action = stats::na.pass, dots = list(), what) {
-    fe <- !is.null(object$fixef)
     if (is.null(newdata)) {
         if (length(dots)) stop("Unknown arguments: ", paste(names(dots), collapse = ", "), call. = FALSE)
         d <- object$data
@@ -311,28 +250,25 @@ xf_rows <- function(object, newdata = NULL, na.action = stats::na.pass, dots = l
             stop(sprintf("%s needs the fit's data: refit with `model = TRUE`, or use `predict(fit, newdata)`.", what),
                  call. = FALSE)
         r <- list(x = d$design, off = d$offset, y = d$y, w = d$weights, na_act = object$na.action)
-        r$xb <- xf_eta(object, r$x, d$codes)
+        r$xb <- xf_eta(object, r$x)
     } else {
-        if (fe && !identical(na.action, stats::na.pass))
-            stop("With fixed effects, predict() keeps every row of `newdata` (na.action = na.pass).", call. = FALSE)
         nd <- xf_newdata(object, newdata, na.action, dots)
         r <- list(x = nd$D, off = nd$off)
-        ## (the FE levels of the new rows, coded against those of the fit;
-        ## as predict.lm(), only predictions on new data are checked)
-        r$xb <- xf_estimable(object, r$x, xf_eta(object, r$x, if (fe) xf_fe_new_keys(object, r$x, newdata)))
+        ## (as predict.lm(), only predictions on new data are checked)
+        r$xb <- xf_estimable(object, r$x, xf_eta(object, r$x))
     }
     r$eta <- if (is.null(r$off)) r$xb else r$xb + r$off
     r
 }
 
-## A result with one value per row of the rows `r` (xf_rows()): in memory
-## the column `value` of `cols`, named by the rows of the design and padded
-## by pad(na.action) (napredict(), or naresid() for residuals); remotely a
-## table of the columns (design_output()) or, with `design`, the remote
-## design with them.
-xf_output <- function(r, cols, value = ".fitted", pad = stats::napredict, design = FALSE) {
-    design_output(r$x, cols, na = r$na_act, design = design,
-                  memory = function(d) xf_na_pad(r$na_act, d[[value]], r$x, pad))
+## A result with one value per row of the rows `r` (xf_rows()): the column
+## `value` of `cols`, in memory named by the rows of the design and padded
+## by pad(na.action) (napredict(), or naresid() for residuals); remotely
+## the remote column itself.
+xf_output <- function(r, cols, value = ".fitted", pad = stats::napredict) {
+    v <- cols[[value]]
+    if (xf_is_column(v)) return(v)
+    xf_na_pad(r$na_act, v, r$x, pad)
 }
 
 ## The residuals of a linear model on the rows `r`: the response less the
@@ -345,8 +281,11 @@ xf_lm_resid <- function(r) (if (is.null(r$off)) r$y else r$y - r$off) - r$xb
 ## new rows, as predict.lm() evaluates them): list(D, off).
 xf_newdata <- function(object, newdata, na.action = stats::na.pass, dots = list()) {
     if (is.null(object$spec)) stop("This design cannot be applied to new data.", call. = FALSE)
-    if (xf_is_remote_data(newdata))
-        return(xf_remote_new_offset(object, do.call(design_matrix, c(list(object$spec, newdata, na.action = na.action), dots))))
+    if (xf_is_remote_data(newdata)) {
+        D <- do.call(design_matrix, c(list(object$spec, newdata, na.action = na.action), dots))
+        xf_remote_init(D)
+        return(list(D = D, off = xf_remote_new_offset(object, D)))
+    }
     if (length(dots)) stop("Unknown arguments: ", paste(names(dots), collapse = ", "), call. = FALSE)
     D <- design_matrix(object$spec, newdata, na.action = na.action)
     list(D = D, off = xf_new_offset(object, newdata, D))
@@ -385,24 +324,6 @@ xf_new_offset <- function(object, newdata, D) {
     off
 }
 
-## The FE of a fit over the rows of a new design Dn: groupings coded
-## against the levels of the fit (NA for levels not in the fit).
-xf_fe_new_keys <- function(object, Dn, newdata) {
-    lapply(seq_along(object$fe_vars), function(j) {
-        ## (values in the database are looked up by the rows' keys: xf_eta())
-        if (inherits(object$fixef[[j]], "xtx_fe_table")) return(NULL)
-        vars <- object$fe_vars[[j]]
-        ## (in memory the values of newdata; remotely its columns)
-        key <- if (is.data.frame(newdata)) tryCatch(newdata[vars], error = function(e) NULL) else vars
-        k <- if (!is.null(key)) tryCatch(design_groups(Dn, key, levels = object$fe_levels[[j]]),
-                                         error = function(e) NULL)
-        if (is.null(k))
-            stop(sprintf("`newdata` has no fixed-effect variable among `%s`.", paste(vars, collapse = "`, `")),
-                 call. = FALSE)
-        k
-    })
-}
-
 ## Predictions `eta` on the rows of a new design x from a rank-deficient
 ## fit: NA, with one warning, where they are not estimable: the rows with a
 ## component, relative to their norm, in the null space of the design (as
@@ -419,7 +340,7 @@ xf_estimable <- function(object, x, eta, tol = 1e-06) {
     nonest <- tol * sqrt(quadratic_diagonal(x, diag(1, p))) <= sqrt(rowSums(Xb * Xb))
     if (sum(nonest, na.rm = TRUE) > 0)
         warning("prediction from rank-deficient fit: NAs produced for non-estimable cases", call. = FALSE)
-    col_ifelse(nonest, NA_real_, eta)
+    xf_ifelse(nonest, NA_real_, eta)
 }
 
 ## (remotely a table: of a linear model, with .fitted and .resid)
@@ -435,7 +356,7 @@ fitted.xtx_fit <- function(object, ...) {
 #' @export
 residuals.xtx_lm <- function(object, ...) {
     r <- xf_rows(object, what = "residuals()")
-    xf_output(r, list(.fitted = r$eta, .resid = xf_lm_resid(r)), ".resid", stats::naresid, design = TRUE)
+    xf_output(r, list(.fitted = r$eta, .resid = xf_lm_resid(r)), ".resid", stats::naresid)
 }
 
 #' @export
@@ -449,8 +370,8 @@ residuals.xtx_glm <- function(object, type = c("deviance", "pearson", "working",
     res <- switch(type,
                   deviance = if (object$df.residual > 0) {
                       ## (a NaN deviance stays NaN, as in R)
-                      dd <- sqrt(col_pmax(cf$dev(y, mu, w), 0))
-                      col_ifelse(y > mu, dd, -dd)
+                      dd <- sqrt(xf_pmax(cf$dev(y, mu, w), 0))
+                      xf_ifelse(y > mu, dd, -dd)
                   } else 0 * mu,
                   pearson = (y - mu) * sqrt(w) / sqrt(cf$variance(mu)),
                   working = (y - mu) / cf$mu.eta(r$eta),
@@ -460,7 +381,7 @@ residuals.xtx_glm <- function(object, type = c("deviance", "pearson", "working",
 
 #' @param object A fit of `lm_xtx()`.
 #' @param newdata A data frame of new observations, or remote data (a DuckDB
-#'   connection with `table` or `sql`, or Parquet paths). Omitted,
+#'   connection with `table`, or Parquet paths). Omitted,
 #'   predictions are those of the fit's rows (which need `model = TRUE`).
 #'   From a rank-deficient fit, predictions on new data that are not
 #'   estimable are `NA`, with a warning.
@@ -476,8 +397,6 @@ predict.xtx_lm <- function(object, newdata = NULL, se.fit = FALSE,
     interval <- match.arg(interval)
     checkmate::assert_flag(se.fit)
     checkmate::assert_number(level, lower = 0, upper = 1)
-    if ((se.fit || interval != "none") && !is.null(object$fixef))
-        stop("With fixed effects, predict() gives the fit only (no `se.fit` or intervals).", call. = FALSE)
     r <- xf_rows(object, newdata, na.action, list(...), "predict() without `newdata`")
     fit <- r$eta
     cols <- list(.fitted = fit)
@@ -488,7 +407,7 @@ predict.xtx_lm <- function(object, newdata = NULL, se.fit = FALSE,
     res_var <- object$sigma^2
     V <- object$cov.unscaled
     V[is.na(V)] <- 0
-    se <- sqrt((if (ncol(x) == 0L) col_const(fit, 0) else quadratic_diagonal(x, V)) * res_var)
+    se <- sqrt((if (ncol(x) == 0L) xf_const(fit, 0) else quadratic_diagonal(x, V)) * res_var)
     if (se.fit) cols$.se.fit <- se
     if (interval != "none") {
         pred_var <- res_var
@@ -509,21 +428,23 @@ predict.xtx_lm <- function(object, newdata = NULL, se.fit = FALSE,
         cols$.lwr <- fit + hw
         cols$.upr <- fit - hw
     }
-    ## remotely a table; in memory, the values of predict.lm()
+    ## remotely a list of columns; in memory, the values of predict.lm()
     na_act <- r$na_act
     scale <- list(df = object$df.residual, residual.scale = object$sigma)
-    design_output(x, cols, na = na_act, attrs = if (se.fit) scale, memory = function(d) {
-        named <- function(v) stats::setNames(v, dimnames(x)[[1L]])
-        fit <- named(d$.fitted)
-        res <- stats::napredict(na_act, if (interval != "none") cbind(fit = fit, lwr = d$.lwr, upr = d$.upr) else fit)
-        if (!se.fit) return(res)
-        c(list(fit = res, se.fit = stats::napredict(na_act, named(d$.se.fit))), scale)
-    })
+    if (xf_is_column(fit)) {
+        res <- if (interval != "none") list(fit = fit, lwr = cols$.lwr, upr = cols$.upr) else fit
+        return(if (se.fit) c(list(fit = res, se.fit = cols$.se.fit), scale) else res)
+    }
+    named <- function(v) stats::setNames(v, dimnames(x)[[1L]])
+    fit <- named(cols$.fitted)
+    res <- stats::napredict(na_act, if (interval != "none") cbind(fit = fit, lwr = cols$.lwr, upr = cols$.upr) else fit)
+    if (!se.fit) return(res)
+    c(list(fit = res, se.fit = stats::napredict(na_act, named(cols$.se.fit))), scale)
 }
 
 #' @param object A fit of `glm_xtx()`.
 #' @param newdata A data frame of new observations, or remote data (a DuckDB
-#'   connection with `table` or `sql`, or Parquet paths). Omitted,
+#'   connection with `table`, or Parquet paths). Omitted,
 #'   predictions are those of the fit's rows (which need `model = TRUE`).
 #'   From a rank-deficient fit, predictions on new data that are not
 #'   estimable are `NA`, with a warning.
@@ -537,6 +458,6 @@ predict.xtx_glm <- function(object, newdata = NULL, type = c("link", "response")
     r <- xf_rows(object, newdata, na.action, list(...), "predict() without `newdata`")
     eta <- r$eta
     ## (a linear predictor that is NA stays NA under the inverse link)
-    if (type == "response") eta <- col_ifelse(!is.na(eta), xf_column_family(object$family)$linkinv(eta), eta)
+    if (type == "response") eta <- xf_ifelse(!is.na(eta), xf_column_family(object$family)$linkinv(eta), eta)
     xf_output(r, list(.fitted = eta))
 }
