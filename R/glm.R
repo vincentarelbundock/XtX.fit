@@ -45,7 +45,7 @@
 #' **What is kept.** As in [lm_xtx()]: the coefficients, the unscaled
 #' covariance of the last weighted least squares problem (as in
 #' [summary.glm()]), the deviances, AIC, degrees of freedom, the number of
-#' iterations, and, with `model = TRUE`, the model frame and design, from
+#' iterations, and, with `model = TRUE`, the design, response, weights and offset, from
 #' which [residuals()], [fitted()] and [predict()] are recomputed.
 #'
 #' **Methods.** [coef()], [vcov()] (`NA` for aliased coefficients, scaled
@@ -80,7 +80,7 @@
 #'   For remote data, `weights` and `offset` are R expressions over the
 #'   columns, as in [lm_xtx()].
 #' @param control A list of arguments of [stats::glm.control()].
-#' @param model Keep the model frame and its design matrix, for
+#' @param model Keep the design matrix, response, weights and offset, for
 #'   [residuals()], [fitted()] and [predict()] without `newdata`.
 #' @param y With a design matrix as first argument, the response: a numeric
 #'   vector, a factor, or a two-column matrix of successes and failures (as
@@ -146,42 +146,28 @@ xf_mult <- function(x, b) if (is.matrix(b)) x %*% b else drop(x %*% b)
 ## fit needs, in one pass over the rows. `cf`: the family on columns
 ## (xf_column_family()).
 xf_glm_checks <- function(cols, cf, start) {
-    y <- cols$y
-    w <- cols$w
-    one <- 0 * y + 1
-    zero <- 0 * y
-    count <- xf_count
-    sums <- list(n = one, nz = count(w != 0), sw = w, swy = w * y,
-                 maxn = if (cf$binomial) count(cols$n > 1) else zero,
-                 slw = if (cf$aic == "gaussian") xf_ifelse(w > 0, log(w), 0) else zero,
-                 nzero = count(w == 0), neg = count(w < 0), infw = count(abs(w) == Inf),
-                 ly = if (cf$aic == "inverse.gaussian") xf_ifelse(y > 0, w * log(y), 0) else zero,
-                 nonint = if (cf$aic == "poisson") count(y != round(y)) else zero)
     chk <- list()
-    add <- function(cond, msg, type = "error") chk[[length(chk) + 1L]] <<- list(cond = cond, msg = msg, type = type)
+    ## `key`: the count of rows where the check fails (xf_c_glm_check_sums())
+    add <- function(key, msg, type = "error") chk[[length(chk) + 1L]] <<- list(key = key, msg = msg, type = type)
     fam <- cf$family
-    if (cf$binomial && !cols$cbind) add(y < 0 | y > 1, "y values must be 0 <= y <= 1")
-    if (fam == "binomial" && !cols$cbind)
-        add(abs(w * y - round(w * y)) > 0.001, "non-integer #successes in a binomial glm!", "warning")
-    if (fam == "binomial" && cols$cbind)
-        add(abs(cols$a - round(cols$a)) > 0.001 | abs(cols$b - round(cols$b)) > 0.001,
-            "non-integer counts in a binomial glm!", "warning")
-    if (fam == "poisson") add(y < 0, "negative values not allowed for the 'Poisson' family")
-    if (fam == "quasipoisson") add(y < 0, "negative values not allowed for the 'quasiPoisson' family")
-    if (fam == "Gamma") add(y <= 0, "non-positive values not allowed for the 'Gamma' family")
-    if (fam == "inverse.gaussian") add(y <= 0, "positive values only are allowed for the 'inverse.gaussian' family")
+    if (cf$binomial && !cols$cbind) add("out01", "y values must be 0 <= y <= 1")
+    if (fam == "binomial" && !cols$cbind) add("frac", "non-integer #successes in a binomial glm!", "warning")
+    if (fam == "binomial" && cols$cbind) add("frac2", "non-integer counts in a binomial glm!", "warning")
+    if (fam == "poisson") add("negy", "negative values not allowed for the 'Poisson' family")
+    if (fam == "quasipoisson") add("negy", "negative values not allowed for the 'quasiPoisson' family")
+    if (fam == "Gamma") add("nonposy", "non-positive values not allowed for the 'Gamma' family")
+    if (fam == "inverse.gaussian") add("nonposy", "positive values only are allowed for the 'inverse.gaussian' family")
     if (fam == "gaussian" && is.null(start) && cf$link %in% c("inverse", "log"))
-        add(if (cf$link == "inverse") y == 0 else y <= 0, xf_start_msg)
-    all_cols <- c(sums, lapply(chk, function(x) count(x$cond)))
-    s <- do.call(xf_sums, unname(all_cols))
-    ck <- stats::setNames(as.list(s[seq_along(sums)]), names(sums))
+        add(if (cf$link == "inverse") "zeroy" else "nonposy", xf_start_msg)
+    s <- xf_c_glm_check_sums(cols, cf, vapply(chk, `[[`, "", "key"))
+    ck <- as.list(s[c("n", "nz", "sw", "swy", "maxn", "slw", "nzero", "neg", "infw", "ly", "nonint")])
     if (ck$n == 0) stop("0 (non-NA) cases", call. = FALSE)
     if (ck$neg > 0) stop(xf_weights_msg, call. = FALSE)
     if (ck$infw > 0) stop("NA/NaN/Inf in 'weights'", call. = FALSE)
-    for (j in seq_along(chk)) {
-        v <- s[length(sums) + j]
+    for (j in chk) {
+        v <- s[[j$key]]
         if (is.na(v) || v > 0) {
-            if (chk[[j]]$type == "error") stop(chk[[j]]$msg, call. = FALSE) else warning(chk[[j]]$msg, call. = FALSE)
+            if (j$type == "error") stop(j$msg, call. = FALSE) else warning(j$msg, call. = FALSE)
         }
     }
     ck
@@ -206,7 +192,8 @@ xf_glm_fit <- function(x, cols, family, start, control, intercept) {
     if (is.null(res)) stop(xf_start_msg, call. = FALSE)
     coef <- res$theta
     coef[res$fit$aliased] <- NA
-    c(list(coefficients = stats::setNames(coef, colnames(x)), cov.unscaled = res$fit$cov.unscaled, tol = tol),
+    c(list(coefficients = stats::setNames(coef, colnames(x)), cov.unscaled = if (p) xf_cov_unscaled(res$fit$factor) else res$fit$cov.unscaled,
+           tol = tol),
       if (!is.null(res$fit$nullspace)) list(nullspace = res$fit$nullspace),
       xf_glm_result(res, u, res, cols, family, cf, ck, control, intercept))
 }
@@ -222,11 +209,11 @@ xf_glm_units <- function(x, y, W, off, tol, C = 0, n = W, cbind = FALSE) {
          lin = function(theta) xf_mult(x, theta),
          store = function(v) xf_store(x, v),
          wls = function(w2, z) {
-             f <- xf_wls(x, z, w2, tol, FALSE, sums = FALSE)
+             f <- xf_wls(x, z, w2, tol, FALSE, sums = FALSE, cov = FALSE)
              theta <- unname(f$coefficients)
              aliased <- is.na(theta)
              theta[aliased] <- 0
-             list(theta = theta, rank = f$rank, aliased = aliased, cov.unscaled = f$cov.unscaled,
+             list(theta = theta, rank = f$rank, aliased = aliased, factor = f$factor,
                   nullspace = f$nullspace)
          })
 }
@@ -265,9 +252,7 @@ xf_irls <- function(u, cf, control, nobs, start = NULL, eta = NULL) {
     at <- function(eta) {
         eta <- store(eta)
         mu <- store(cf$linkinv(eta))
-        v <- cf$valid(eta, mu)
-        bd <- if (!is.null(cf$boundary)) cf$boundary(mu)
-        s <- xf_sums(cf$dev(u$y, mu, u$W), if (is.null(v)) 0 else xf_count(v, negate = TRUE), if (is.null(bd)) 0 else bd)
+        s <- xf_c_glm_state(u$y, mu, u$W, eta, cf)
         dev <- s[1L] + u$C
         list(eta = eta, mu = mu, dev = dev, valid = isTRUE(s[2L] == 0), ok = is.finite(dev) && isTRUE(s[2L] == 0),
              extreme = isTRUE(s[3L] > 0))

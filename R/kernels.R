@@ -37,6 +37,61 @@ xf_c_irls_working <- function(W, eta, mu, y, off, v, me) {
     list(w2, z, s)
 }
 
+## The sums and counts of the checks of a GLM, over the columns of the fit
+## (`cols`, xf_glm_cols()): a named vector, in one pass in C over plain double
+## vectors, remotely one query. `maxn`, `slw`, `ly` and `nonint` are only
+## those of the families that use them (`cf`), else zero remotely (in memory
+## they are computed, and not read).
+xf_glm_check_names <- c("n", "nz", "sw", "swy", "maxn", "slw", "nzero", "neg", "infw", "ly", "nonint",
+                        "out01", "frac", "frac2", "negy", "nonposy", "zeroy")
+
+xf_c_glm_check_sums <- function(cols, cf, keys) {
+    y <- cols$y
+    w <- cols$w
+    two <- cols$cbind
+    if (xf_plain(y) && xf_plain(w) && xf_plain(cols$n) && (!two || (xf_plain(cols$a) && xf_plain(cols$b)))) {
+        s <- .Call(C_xf_glm_check_sums, y, w, cols$n, if (two) cols$a, if (two) cols$b)
+        return(stats::setNames(s, xf_glm_check_names))
+    }
+    one <- 0 * y + 1
+    zero <- 0 * y
+    count <- xf_count
+    sums <- list(n = one, nz = count(w != 0), sw = w, swy = w * y,
+                 maxn = if (cf$binomial) count(cols$n > 1) else zero,
+                 slw = if (cf$aic == "gaussian") xf_ifelse(w > 0, log(w), 0) else zero,
+                 nzero = count(w == 0), neg = count(w < 0), infw = count(abs(w) == Inf),
+                 ly = if (cf$aic == "inverse.gaussian") xf_ifelse(y > 0, w * log(y), 0) else zero,
+                 nonint = if (cf$aic == "poisson") count(y != round(y)) else zero)
+    ## the conditions of the checks of this family only (`keys`)
+    for (k in keys) {
+        sums[[k]] <- count(switch(k,
+            out01 = y < 0 | y > 1,
+            frac = abs(w * y - round(w * y)) > 0.001,
+            frac2 = abs(cols$a - round(cols$a)) > 0.001 | abs(cols$b - round(cols$b)) > 0.001,
+            negy = y < 0,
+            nonposy = y <= 0,
+            zeroy = y == 0))
+    }
+    stats::setNames(do.call(xf_sums, unname(sums)), names(sums))
+}
+
+## The state of a step of xf_irls() at eta and mu: c(the sum of the deviance
+## residuals, the number of rows where eta or mu are not valid, the number of
+## fitted values numerically at the boundary), in one pass in C over plain
+## double vectors, else one query. `cf`: the family on columns.
+xf_c_glm_state <- function(y, mu, w, eta, cf) {
+    if (xf_plain(y) && xf_plain(mu) && xf_plain(w) && xf_plain(eta)) {
+        codes <- c(match(cf$devk, c("gaussian", "binomial", "poisson", "gamma", "qgamma", "invgauss")) - 1L,
+                   match(cf$validmu, c("none", "unit", "unit_nf", "positive", "positive_nf")) - 1L,
+                   switch(cf$link, inverse = 1L, sqrt = , "1/mu^2" = 2L, 0L),
+                   switch(cf$family, binomial = 1L, poisson = 2L, 0L))
+        return(.Call(C_xf_glm_state, y, mu, w, eta, codes))
+    }
+    v <- cf$valid(eta, mu)
+    bd <- if (!is.null(cf$boundary)) cf$boundary(mu)
+    xf_sums(cf$dev(y, mu, w), if (is.null(v)) 0 else xf_count(v, negate = TRUE), if (is.null(bd)) 0 else bd)
+}
+
 ## The deviance residuals of poisson(): 2 w (y log(y / m) - (y - m)) where
 ## y > 0, 2 m w elsewhere (`positive`: unused, kept for the callers).
 xf_c_poisson_dev <- function(y, m, w, positive = FALSE) {

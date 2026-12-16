@@ -25,6 +25,7 @@ export(lm_xtx)
 import(stats)
 importFrom(XtX,
   design_groups,
+  design_matrices,
   design_matrix,
   design_statistic,
   qr.coef,

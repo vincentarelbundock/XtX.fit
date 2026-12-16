@@ -18,11 +18,12 @@
 ##
 ## Returns a list: `coefficients` (named by the columns, NA for aliased
 ## columns), `rank`, `cov.unscaled` (the inverse of X'WX on the kept
-## columns, NA elsewhere), `nullspace` (for a rank deficient design, a
+## columns, NA elsewhere; with `cov = FALSE`, instead `factor`, what
+## xf_cov_unscaled() computes it from), `nullspace` (for a rank deficient design, a
 ## basis of the null space of X, one column per aliased column; else NULL),
 ## `tol` and, with `sums`, `rss` (the weighted residual sum of squares),
 ## `mss` and `intercept`.
-xf_wls <- function(x, z, w = NULL, tol = 1e-7, intercept = TRUE, sums = TRUE) {
+xf_wls <- function(x, z, w = NULL, tol = 1e-7, intercept = TRUE, sums = TRUE, cov = TRUE) {
     p <- ncol(x)
     cn <- colnames(x)
     if (p == 0L) {
@@ -40,10 +41,10 @@ xf_wls <- function(x, z, w = NULL, tol = 1e-7, intercept = TRUE, sums = TRUE) {
     r <- q$rank
     kp <- q$pivot[seq_len(r)]
     al <- q$pivot[seq_len(p - r) + r]
-    V <- matrix(NA_real_, p, p, dimnames = list(cn, cn))
     R1 <- q$R[seq_len(r), seq_len(r), drop = FALSE]
-    if (r) V[kp, kp] <- chol2inv(R1)
-    out <- list(coefficients = stats::setNames(b, cn), rank = r, cov.unscaled = V, tol = tol)
+    out <- list(coefficients = stats::setNames(b, cn), rank = r, tol = tol)
+    fac <- list(R1 = R1, kept = kp, names = cn)
+    if (cov) out$cov.unscaled <- xf_cov_unscaled(fac) else out$factor <- fac
     if (length(al)) {
         ## X[, al] = X[, kp] B: the null space of X is spanned by [-B; I]
         N <- matrix(0, p, length(al))
@@ -62,6 +63,15 @@ xf_wls <- function(x, z, w = NULL, tol = 1e-7, intercept = TRUE, sums = TRUE) {
     rss <- xf_sums(if (is.null(w)) e^2 else xf_ifelse(w > 0, w * e^2, 0))
     tss <- if (intercept) xf_tss(z, w) else xf_sums(if (is.null(w)) z^2 else xf_ifelse(w > 0, w * z^2, 0))
     c(out, list(rss = rss, mss = max(tss - rss, 0), intercept = intercept))
+}
+
+## The inverse of X'WX on the kept columns (NA elsewhere), from the triangular
+## factor of their QR decomposition.
+xf_cov_unscaled <- function(fac) {
+    p <- length(fac$names)
+    V <- matrix(NA_real_, p, p, dimnames = list(fac$names, fac$names))
+    if (length(fac$kept)) V[fac$kept, fac$kept] <- chol2inv(fac$R1)
+    V
 }
 
 ## The sum of squares of z around its weighted mean (weights w, or NULL).

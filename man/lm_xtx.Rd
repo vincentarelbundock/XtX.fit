@@ -45,8 +45,8 @@ and \code{subset} are then R expressions over its columns (see
 \item{tol}{The tolerance for detecting aliased columns, as in
 \code{\link[stats:lm.fit]{stats::lm.fit()}}.}
 
-\item{model}{Keep the model frame and its design matrix, for
-\code{\link[=residuals]{residuals()}}, \code{\link[=fitted]{fitted()}} and \code{\link[=model.frame]{model.frame()}}.}
+\item{model}{Keep the design matrix, response, weights and offset, for
+\code{\link[=residuals]{residuals()}}, \code{\link[=fitted]{fitted()}} and \code{predict()} without \code{newdata}.}
 
 \item{y}{With a design matrix as first argument, the numeric response,
 one value per row.}
@@ -96,10 +96,12 @@ floating point rounding.
 covariance, the residual and explained sums of squares, and the design
 specification, which \code{\link[=predict]{predict()}} applies to \code{newdata}. Per-row residuals
 and fitted values are not stored: with \code{model = TRUE} (the default, as in
-\code{\link[=lm]{lm()}}) the fit keeps the model frame and its design matrix, and
-\code{\link[=residuals]{residuals()}}, \code{\link[=fitted]{fitted()}} and \code{predict()} without \code{newdata} recompute
-them (one product with the design). With \code{model = FALSE} these need
-\code{newdata}.
+\code{\link[=lm]{lm()}}) the fit keeps its design matrix, response, weights and offset,
+and \code{\link[=residuals]{residuals()}}, \code{\link[=fitted]{fitted()}} and \code{predict()} without \code{newdata}
+recompute them (one product with the design). With \code{model = FALSE} these
+need \code{newdata}. The model frame is not kept: \code{\link[=model.frame]{model.frame()}} builds it
+again from the data of the call, which must still be available and
+unchanged (as for \code{lm(model = FALSE)}).
 
 \strong{Methods.} \code{\link[=coef]{coef()}}, \code{\link[=vcov]{vcov()}} (with \code{NA} rows and columns for aliased
 coefficients, as \code{vcov(lm_fit)}), \code{\link[=sigma]{sigma()}}, \code{\link[=df.residual]{df.residual()}}, \code{\link[=nobs]{nobs()}},

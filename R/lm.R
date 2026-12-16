@@ -1,6 +1,7 @@
 ## Linear models fitted on a design_matrix, without the dense matrix.
 ##
 ## The fitting code uses 'XtX' only through its exports: design_matrix(),
+## design_matrices(),
 ## base generics on designs and columns (`%*%`, qr(), arithmetic, sum(),
 ## with(), ...) and design_statistic(). The layers:
 ##
@@ -30,10 +31,12 @@
 #' covariance, the residual and explained sums of squares, and the design
 #' specification, which [predict()] applies to `newdata`. Per-row residuals
 #' and fitted values are not stored: with `model = TRUE` (the default, as in
-#' [lm()]) the fit keeps the model frame and its design matrix, and
-#' [residuals()], [fitted()] and `predict()` without `newdata` recompute
-#' them (one product with the design). With `model = FALSE` these need
-#' `newdata`.
+#' [lm()]) the fit keeps its design matrix, response, weights and offset,
+#' and [residuals()], [fitted()] and `predict()` without `newdata`
+#' recompute them (one product with the design). With `model = FALSE` these
+#' need `newdata`. The model frame is not kept: [model.frame()] builds it
+#' again from the data of the call, which must still be available and
+#' unchanged (as for `lm(model = FALSE)`).
 #'
 #' **Methods.** [coef()], [vcov()] (with `NA` rows and columns for aliased
 #' coefficients, as `vcov(lm_fit)`), [sigma()], [df.residual()], [nobs()],
@@ -72,8 +75,8 @@
 #'   one value per row.
 #' @param tol The tolerance for detecting aliased columns, as in
 #'   [stats::lm.fit()].
-#' @param model Keep the model frame and its design matrix, for
-#'   [residuals()], [fitted()] and [model.frame()].
+#' @param model Keep the design matrix, response, weights and offset, for
+#'   [residuals()], [fitted()] and `predict()` without `newdata`.
 #' @param ... For remote data (a DuckDB connection or Parquet paths as
 #'   `data`, or as `newdata` in `predict()`): `table`, `engine` and
 #'   `chunk_size`, as in [XtX::design_matrix()]. Otherwise not used.
@@ -119,21 +122,20 @@ lm_xtx <- function(formula, data, subset, weights, na.action, offset,
 ## for its methods (methods.R): the call, the terms, contrasts and factor
 ## levels, the environment of the formula and the `offset` argument (for
 ## the offsets of new data), the design specification (for the design of
-## new data), the na.action and, with `model`, the model frame.
+## new data), the na.action and, in memory, the model.frame() call.
 ##
 ## `data`, the rows of the fit: its design and, as columns, the response,
-## weights and offset. A fit in memory keeps them with `model`; the data of
-## a remote fit stay in the database, and a design given as such has no
-## model frame: those are always kept.
+## weights and offset. A fit of a data frame keeps them with `model`; the
+## data of a remote fit stay in the database, and a design given as such has
+## no data to build them again from: those are always kept.
 xf_fit <- function(est, P, call, model, class) {
     x <- P$x
     cols <- P$cols
-    frame <- P$frame
     kept <- list(call = call, terms = P$terms, contrasts = P$contrasts, xlevels = P$xlevels, env = P$env,
                  offset_call = P$offset_call, spec = xf_spec(x), na.action = P$na.action,
-                 model = if (model) frame)
+                 frame_call = P$frame_call)
     fit <- c(est, Filter(Negate(is.null), kept))
-    if (model || is.null(frame)) fit$data <- list(design = x, y = cols$y, weights = cols$w, offset = cols$off)
+    if (model || is.null(P$frame_call)) fit$data <- list(design = x, y = cols$y, weights = cols$w, offset = cols$off)
     class(fit) <- c(class, "xtx_fit")
     fit
 }

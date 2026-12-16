@@ -8,7 +8,7 @@ fits data frames, `XtX` design matrices and remote data (DuckDB tables,
 Parquet files).
 
 The package exports `lm_xtx()` and `glm_xtx()`. It reaches `XtX` only
-through its exported functions: `design_matrix()`, the base R methods of
+through its exported functions: `design_matrix()`, `design_matrices()`, the base R methods of
 designs and columns (products, `qr()`, `with()`, row subsets) and
 `design_statistic()`.
 

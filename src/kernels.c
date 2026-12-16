@@ -157,6 +157,128 @@ SEXP xf_binomial_ll(SEXP m_, SEXP y_, SEXP w_, SEXP mu_)
     return out;
 }
 
+/* The sums and counts of the checks of a GLM (xf_glm_checks()) in one pass,
+   from the response y, the prior weights w, the trials nt and, for a
+   two-column response, its columns a and b (else NULL), with the arithmetic
+   of the R code: sums in long double, as R's sum(), where a missing value
+   propagates, and counts of TRUE conditions, where a missing one is not
+   counted.  The order is that of xf_glm_check_names (glm.R). */
+SEXP xf_glm_check_sums(SEXP y_, SEXP w_, SEXP nt_, SEXP a_, SEXP b_)
+{
+    R_xlen_t n = XLENGTH(y_);
+    int two = a_ != R_NilValue;
+    if (XLENGTH(w_) != n || XLENGTH(nt_) != n || (two && (XLENGTH(a_) != n || XLENGTH(b_) != n)))
+	error("internal error: lengths of the columns");
+    const double *y = REAL_RO(y_), *w = REAL_RO(w_), *nt = REAL_RO(nt_),
+	*a = two ? REAL_RO(a_) : NULL, *b = two ? REAL_RO(b_) : NULL;
+    long double one = 0, sw = 0, swy = 0, slw = 0, ly = 0;
+    double nz = 0, maxn = 0, nzero = 0, neg = 0, infw = 0, nonint = 0,
+	out01 = 0, frac = 0, frac2 = 0, negy = 0, nonposy = 0, zeroy = 0;
+    for (R_xlen_t i = 0; i < n; i++) {
+	double yi = y[i], wi = w[i];
+	double o = 0 * yi;
+	one += o + 1;
+	sw += wi;
+	double wy = wi * yi;
+	swy += wy;
+	/* (comparisons with NaN are false, but != is true) */
+	if (!ISNAN(wi) && wi != 0) nz++;
+	if (wi == 0) nzero++;
+	if (wi < 0) neg++;
+	if (fabs(wi) == R_PosInf) infw++;
+	if (nt[i] > 1) maxn++;
+	if (ISNAN(wi)) slw += NA_REAL;
+	else if (wi > 0) slw += log(wi);
+	if (ISNAN(yi)) ly += NA_REAL;
+	else if (yi > 0) {
+	    double t = wi * log(yi);
+	    ly += t;
+	}
+	if (!ISNAN(yi) && yi != nearbyint(yi)) nonint++;
+	if (yi < 0 || yi > 1) out01++;
+	if (fabs(wy - nearbyint(wy)) > 0.001) frac++;
+	if (two && (fabs(a[i] - nearbyint(a[i])) > 0.001 || fabs(b[i] - nearbyint(b[i])) > 0.001)) frac2++;
+	if (yi < 0) negy++;
+	if (yi <= 0) nonposy++;
+	if (yi == 0) zeroy++;
+    }
+    double res[] = {(double) one, nz, (double) sw, (double) swy, maxn, (double) slw, nzero, neg, infw,
+		    (double) ly, nonint, out01, frac, frac2, negy, nonposy, zeroy};
+    int k = sizeof(res) / sizeof(res[0]);
+    SEXP out = PROTECT(allocVector(REALSXP, k));
+    memcpy(REAL(out), res, sizeof(res));
+    UNPROTECT(1);
+    return out;
+}
+
+/* The state of an IRLS step (xf_irls()) at eta and mu in one pass, from the
+   response y and the prior weights w: c(the deviance, the number of rows
+   where eta or mu are not valid, the number of fitted values numerically at
+   the boundary).  `codes`: the deviance (xf_glm_dev_names), the validity of
+   mu (xf_glm_validmu_names), that of eta (0 any, 1 finite and not zero, 2
+   finite and positive) and the boundary (0 none, 1 binomial, 2 poisson).
+   The arithmetic is that of the dev.resids() of R's families and of
+   xf_glm_cf(), the sum in long double as R's sum(). */
+SEXP xf_glm_state(SEXP y_, SEXP mu_, SEXP w_, SEXP eta_, SEXP codes_)
+{
+    R_xlen_t n = XLENGTH(eta_);
+    if (XLENGTH(y_) != n || XLENGTH(mu_) != n || XLENGTH(w_) != n || XLENGTH(codes_) != 4)
+	error("internal error: lengths of the columns");
+    const double *y = REAL_RO(y_), *mu = REAL_RO(mu_), *w = REAL_RO(w_), *eta = REAL_RO(eta_);
+    const int *codes = INTEGER_RO(codes_);
+    int devk = codes[0], vmu = codes[1], veta = codes[2], bnd = codes[3];
+    const double beps = 10 * DBL_EPSILON;
+    long double dev = 0;
+    double invalid = 0, boundary = 0;
+    for (R_xlen_t i = 0; i < n; i++) {
+	double yi = y[i], m = mu[i], wi = w[i], e = eta[i], d = 0, r;
+	switch (devk) {
+	case 0: /* gaussian */
+	    r = yi - m;
+	    d = wi * (r * r);
+	    break;
+	case 1: /* binomial: R's y_log_y() */
+	    d = 2 * wi * ((yi != 0 ? yi * log(yi / m) : 0) +
+			  (1 - yi != 0 ? (1 - yi) * log((1 - yi) / (1 - m)) : 0));
+	    break;
+	case 2: /* poisson, as xf_poisson_dev() */
+	    if (ISNAN(yi)) d = NA_REAL;
+	    else if (yi > 0) d = 2 * wi * (yi * xf_rlog(yi / m) - (yi - m));
+	    else d = 2 * m * wi;
+	    break;
+	case 3: /* Gamma */
+	    d = -2 * wi * (log(yi == 0 ? 1 : yi / m) - (yi - m) / m);
+	    break;
+	case 4: /* quasi, variance mu^2 */
+	    d = -2 * wi * (log((yi == 0 ? 1 : yi) / m) - (yi - m) / m);
+	    if (d < 0) d = 0;
+	    break;
+	case 5: /* inverse gaussian */
+	    r = yi - m;
+	    d = wi * (r * r) / (yi * (m * m));
+	    break;
+	}
+	dev += d;
+	int ok = 1;
+	if (veta == 1) ok = R_FINITE(e) && e != 0;
+	else if (veta == 2) ok = R_FINITE(e) && e > 0;
+	if (vmu == 1) ok = ok && R_FINITE(m) && m > 0 && m < 1;
+	else if (vmu == 2) ok = ok && !ISNAN(m) && m > 0 && m < 1;
+	else if (vmu == 3) ok = ok && R_FINITE(m) && m > 0;
+	else if (vmu == 4) ok = ok && !ISNAN(m) && m > 0;
+	if (!ok) invalid++;
+	/* (comparisons with NaN are false) */
+	if (bnd == 1 && (m > 1 - beps || m < beps)) boundary++;
+	else if (bnd == 2 && m < beps) boundary++;
+    }
+    SEXP out = PROTECT(allocVector(REALSXP, 3));
+    REAL(out)[0] = (double) dev;
+    REAL(out)[1] = invalid;
+    REAL(out)[2] = boundary;
+    UNPROTECT(1);
+    return out;
+}
+
 /* glibc: allocations of at least `bytes` from mmap, returned to the system
    when freed (mallopt(M_MMAP_THRESHOLD), which also stops glibc from raising
    that threshold as it does by default).  See xf_malloc_tune() (utils.R).

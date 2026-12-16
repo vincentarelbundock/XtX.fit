@@ -6,14 +6,11 @@
 
 ## xf_problem() turns the arguments of a fit into the design of the rows
 ## used and the columns of those rows:
-##  * a formula and a data frame: a model frame, as lm() and glm() build it
-##    (`subset`, `weights`, `na.action` and `offset` of the call evaluated
-##    as model.frame() evaluates them);
-##  * a formula and remote data (a DuckDB connection, with `table` in
-##    `dots`, or Parquet paths): a remote design of the rows where no model
-##    variable, response, weight or offset is missing (and where `subset` is
-##    TRUE), with the response, weights and offset as remote columns
-##    (with() of 'XtX': SQL, or evaluated in R into a temporary table);
+##  * a formula and data (a data frame, or remote data: a DuckDB connection,
+##    with `table` in `dots`, or Parquet paths): XtX::design_matrices(), with
+##    `subset`, `weights`, `na.action` and `offset` of the call evaluated as
+##    model.frame() evaluates them (vectors in memory, remote columns of 'XtX'
+##    remotely);
 ##  * a design matrix, with `y`, `weights` and `offset` vectors (taken from
 ##    `frame`).
 ##
@@ -31,23 +28,20 @@
 ## the rows: the response `y`, the weights `w` and the offset `off`, or NULL;
 ## with `family`, as glm()'s `initialize` sees them, xf_glm_cols(): also the
 ## trials `n`, the columns `a` and `b` of a two-column response, the
-## response as given `y0` and the flags `cbind` and `weighted`), `frame`
-## (the model frame, in memory), `na.action`, `nall` (the number of rows
-## used), `terms`, `formula`, `contrasts`, `xlevels`, `env` (the formula's
-## environment), `intercept`, `offset_call` (the `offset` argument as
-## given) and `design` (whether the first argument was a design matrix).
+## response as given `y0` and the flags `cbind` and `weighted`),
+## `frame_call` (in memory, the model.frame() call of the fit),
+## `na.action`, `nall` (the number of rows used), `terms`, `formula`,
+## `contrasts`, `xlevels`, `env` (the formula's environment), `intercept`,
+## `offset_call` (the `offset` argument as given) and `design` (whether the
+## first argument was a design matrix).
 xf_problem <- function(call, env, formula, data = NULL, contrasts = NULL, dots = list(), family = NULL,
                        frame = NULL) {
     design <- inherits(formula, "xtx_matrix")
     P <- if (design) {
         xf_problem_design(formula, xf_frame_arg(call, frame, "y"), xf_frame_arg(call, frame, "weights"),
                           xf_frame_arg(call, frame, "offset"), family)
-    } else if (xf_is_remote_data(data)) {
-        xf_malloc_tune()
-        xf_problem_remote(call, env, formula, data, contrasts, dots, family)
     } else {
-        if (length(dots)) stop("Unknown arguments: ", paste(names(dots), collapse = ", "), call. = FALSE)
-        xf_problem_memory(call, env, contrasts, family)
+        xf_problem_formula(call, env, formula, data, contrasts, dots, family)
     }
     P$design <- design
     if (!design) P$offset_call <- call$offset
@@ -63,108 +57,76 @@ xf_problem <- function(call, env, formula, data = NULL, contrasts = NULL, dots =
     P
 }
 
-## In memory: the model frame, its terms, response (as in the frame: a
-## vector, factor or matrix), weights, offset (offset() terms and the
-## `offset` argument) and the design (with the frame's predvars).
-xf_problem_memory <- function(call, env, contrasts, family) {
-    mf <- call[c(1L, match(c("formula", "data", "subset", "weights", "na.action", "offset"), names(call), 0L))]
-    mf$drop.unused.levels <- TRUE
-    mf[[1L]] <- quote(stats::model.frame)
-    mf <- eval(mf, env)
-    mt <- attr(mf, "terms")
-    if (attr(mt, "response") == 0L) stop("The formula has no response.", call. = FALSE)
-    resp <- xf_response_memory(mf[[1L]])
-    if (is.null(family)) xf_response_check(resp, NULL)
-    w <- as.vector(stats::model.weights(mf))
-    if (!is.null(w) && !is.numeric(w)) stop("'weights' must be a numeric vector", call. = FALSE)
-    if (!is.null(w) && length(w) != nrow(mf)) stop(xf_scale_length_msg(nrow(mf)), call. = FALSE)
-    off <- as.vector(stats::model.offset(mf))
-    if (!is.null(off)) xf_offset_length(length(off), nrow(mf))
-    ## (doubles: what the kernels read without a copy)
-    if (!is.null(w) && !is.double(w)) w <- as.double(w)
-    if (!is.null(off) && !is.double(off)) off <- as.double(off)
-    X <- design_matrix(mt, mf, contrasts.arg = contrasts)
-    list(x = X, response = resp, w = w, off = off, frame = mf, na.action = attr(mf, "na.action"),
-         nall = nrow(mf), terms = mt, formula = stats::formula(mt), contrasts = xf_contrasts(X),
-         xlevels = stats::.getXlevels(mt, mf), env = environment(mt), intercept = attr(mt, "intercept") > 0L)
-}
-
-## The contrasts of a design, as attr(model.matrix(), "contrasts") (from the
-## dense matrix of its first row).
-xf_contrasts <- function(X) {
-    if (nrow(X) == 0L) return(NULL)
-    attr(as.matrix(X[1L, ]), "contrasts")
+## A formula: both sides from XtX::design_matrices(), and the checks of the
+## response, weights and offset of lm() and glm().
+xf_problem_formula <- function(call, env, formula, data, contrasts, dots, family) {
+    remote <- xf_is_remote_data(data)
+    if (remote) {
+        xf_malloc_tune()
+        nms <- names(dots) %||% rep("", length(dots))
+        if (any(!nms %in% xf_remote_keys))
+            stop("Unknown arguments: ", paste(nms[!nms %in% xf_remote_keys], collapse = ", "), call. = FALSE)
+        if (!inherits(formula, "formula") || length(formula) != 3L) stop("The formula has no response.", call. = FALSE)
+        xf_na_kind(eval(call$na.action, env), c("omit", "fail"))
+        lhs <- formula[[2L]]
+        ## (before the weights and offset are looked at, as in memory)
+        if (is.call(lhs) && identical(lhs[[1L]], as.name("cbind")) &&
+            length(lhs) > (if (is.null(family)) 2L else 3L)) {
+            stop(if (is.null(family)) "Multivariate responses are not supported."
+                 else "A two-column response needs two columns (successes and failures).", call. = FALSE)
+        }
+    } else if (length(dots)) {
+        stop("Unknown arguments: ", paste(names(dots), collapse = ", "), call. = FALSE)
+    }
+    a <- call[c(1L, match(c("formula", "data", "subset", "weights", "na.action", "offset"), names(call), 0L))]
+    a[[1L]] <- quote(design_matrices)
+    ## (`formula` and `data` are evaluated already: handed on by name)
+    args <- new.env(parent = env)
+    args$design_matrices <- design_matrices
+    args$.xf_formula <- formula
+    a$formula <- quote(.xf_formula)
+    if (!is.null(data)) {
+        args$.xf_data <- data
+        a$data <- quote(.xf_data)
+    }
+    a$contrasts.arg <- contrasts
+    for (nm in names(dots)) a[[nm]] <- dots[[nm]]
+    m <- eval(a, args)
+    tt <- m$terms
+    if (attr(tt, "response") == 0L) stop("The formula has no response.", call. = FALSE)
+    n <- nrow(m$x)
+    w <- m$weights
+    off <- m$offset
+    if (remote) {
+        xf_remote_init(m$x)
+        response <- xf_response_remote(m$y, m$ylevels)
+        xf_response_check(response, family)
+        xf_remote_check(w, off, n)
+    } else {
+        response <- xf_response_memory(m$y)
+        if (is.null(family)) xf_response_check(response, NULL)
+        if (!is.null(w) && !is.numeric(w)) stop("'weights' must be a numeric vector", call. = FALSE)
+        if (!is.null(w) && length(w) != n) stop(xf_scale_length_msg(n), call. = FALSE)
+        if (!is.null(off)) xf_offset_length(length(off), n)
+        ## (doubles: what the kernels read without a copy)
+        if (!is.null(w) && !is.double(w)) w <- as.double(w)
+        if (!is.null(off) && !is.double(off)) off <- as.double(off)
+    }
+    frame_call <- if (!remote) {
+        mf <- call[c(1L, match(c("formula", "data", "subset", "weights", "na.action", "offset"), names(call), 0L))]
+        mf$drop.unused.levels <- TRUE
+        mf[[1L]] <- quote(stats::model.frame)
+        mf
+    }
+    fenv <- if (remote) environment(formula) %||% env else environment(tt)
+    list(x = m$x, response = response, w = w, off = off, frame_call = frame_call, na.action = m$na.action,
+         nall = n, terms = if (remote) stats::terms(formula) else tt,
+         formula = if (remote) formula else stats::formula(tt), contrasts = m$contrasts, xlevels = m$xlevels,
+         env = fenv, intercept = attr(tt, "intercept") > 0L)
 }
 
 xf_scale_length_msg <- function(n) {
     sprintf("A design matrix can only be scaled by a number or a numeric vector of length %d (one value per row).", n)
-}
-
-## Remotely: the remote design of the right-hand side of the formula, on
-## the rows where the model variables (XtX::design_matrix() drops the
-## others), the response, weights and offsets are present and where
-## `subset` is TRUE, with the response, weights and offset as remote
-## columns of it. The expressions (the response and offset() terms of the
-## formula, `weights`, `offset` and `subset` of the call) are R expressions
-## over the columns of the remote data, evaluated by with() of 'XtX' in the
-## formula's environment: SQL where they have a translation, in R into a
-## temporary table otherwise. A string is the name of a column, and a
-## DBI::SQL() expression is SQL.
-xf_problem_remote <- function(call, env, formula, source, contrasts, dots, family) {
-    nms <- names(dots) %||% rep("", length(dots))
-    if (any(!nms %in% xf_remote_keys))
-        stop("Unknown arguments: ", paste(nms[!nms %in% xf_remote_keys], collapse = ", "), call. = FALSE)
-    if (!inherits(formula, "formula") || length(formula) != 3L) stop("The formula has no response.", call. = FALSE)
-    lhs <- formula[[2L]]
-    cb <- is.call(lhs) && identical(lhs[[1L]], as.name("cbind"))
-    if (is.null(family) && cb && length(lhs) > 2L) stop("Multivariate responses are not supported.", call. = FALSE)
-    kind <- xf_na_kind(eval(call$na.action, env), c("omit", "fail"))
-    fenv <- environment(formula) %||% env
-    ## the design of the right-hand side (the rows with complete model
-    ## variables; offset() terms are kept in its terms, not in its columns)
-    rhs <- formula
-    rhs[[2L]] <- NULL
-    D0 <- do.call(design_matrix, c(list(rhs, source, contrasts.arg = contrasts), dots))
-    xf_remote_init(D0)
-    tt <- stats::terms(D0)
-    ## the expressions of the columns, evaluated on a design
-    vars <- attr(tt, "variables")
-    offs <- lapply(attr(tt, "offset"), function(i) vars[[i + 1L]][[2L]])
-    if (!is.null(call$offset)) offs <- c(offs, list(call$offset))
-    resp <- if (cb) as.list(lhs)[-1L] else list(lhs)
-    sql_only <- identical(dots$engine, "sql")
-    ev <- function(D, e) xf_remote_eval(D, e, fenv, sql_only)
-    ## na.fail: no row may be missing a model variable (the design drops
-    ## them), a response, a weight or an offset
-    if (kind == "fail" && nrow(D0) != nrow(do.call(design_matrix, c(list(~1, source), dots))))
-        stop("missing values in object", call. = FALSE)
-    ## the rows: no missing response, weight or offset, and `subset`
-    keep <- NULL
-    and <- function(k) keep <<- if (is.null(keep)) k else keep & k
-    present <- function(v) {
-        na <- is.na(v)
-        if (xf_is_column(na) && dim(na)[2L] > 1L) rowSums(na) == 0 else !na
-    }
-    for (e in c(resp, list(call$weights), offs)) if (!is.null(e)) and(present(ev(D0, e)))
-    if (kind == "fail" && !is.null(keep) && xf_sums(xf_count(keep, negate = TRUE)) > 0)
-        stop("missing values in object", call. = FALSE)
-    if (!is.null(call$subset)) {
-        s <- ev(D0, call$subset)
-        and(!is.na(s) & s)
-    }
-    D <- D0
-    if (!is.null(keep) && xf_sums(xf_count(keep, negate = TRUE)) > 0) D <- D0[keep, ]
-    n <- nrow(D)
-    if (n == 0) stop("0 (non-NA) cases", call. = FALSE)
-    w <- if (!is.null(call$weights)) ev(D, call$weights)
-    off <- if (length(offs)) Reduce(`+`, lapply(offs, function(e) ev(D, e)))
-    response <- xf_response_remote(D, resp, cb, ev)
-    ## (the response is checked before the weights and offset, as in memory)
-    xf_response_check(response, family)
-    xf_remote_check(w, off, n)
-    list(x = D, response = response, w = w, off = off, na.action = NULL, nall = n,
-         terms = stats::terms(formula), formula = formula, contrasts = contrasts, xlevels = NULL, env = fenv,
-         intercept = attr(tt, "intercept") > 0L)
 }
 
 ## The value of an expression over the rows of remote design D, as with()
@@ -203,20 +165,13 @@ xf_remote_check <- function(w, off, n) {
     invisible()
 }
 
-## The response of remote data in the form of xf_response_memory(): a text
-## column (a factor, whose first level is its smallest value) or a numeric
-## one; two columns for cbind().
-xf_response_remote <- function(D, resp, cb, ev) {
-    cols <- lapply(resp, function(e) ev(D, e))
-    ## (cbind() of one column is that column, as in memory)
-    if (cb && length(cols) > 1L) return(list(kind = "matrix", ncol = length(cols), cols = cols))
-    y <- cols[[1L]]
-    text <- inherits(tryCatch(sum(y * 0), error = function(e) e), "error")
-    if (!text) return(list(kind = "numeric", ncol = 1L, y = y))
-    if (!is.name(resp[[1L]]))
-        stop("Remotely, a text response must be a column of the data.", call. = FALSE)
-    lv <- design_groups(D, as.character(resp[[1L]]))$levels[[1L]]
-    list(kind = "factor", ncol = 1L, y = y, levels = as.character(lv))
+## The remote response of design_matrices() in the form of
+## xf_response_memory(): a text column with its levels (a factor), two columns
+## (cbind()) or a numeric one.
+xf_response_remote <- function(y, levels) {
+    if (!is.null(levels)) return(list(kind = "factor", ncol = 1L, y = y, levels = levels))
+    if (dim(y)[2L] > 1L) return(list(kind = "matrix", ncol = 2L, cols = list(y[, 1L], y[, 2L])))
+    list(kind = "numeric", ncol = 1L, y = y)
 }
 
 xf_frame_arg <- function(call, frame, nm) {

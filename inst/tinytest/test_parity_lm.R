@@ -209,7 +209,7 @@ check_methods(suppressMessages(lm_xtx(my_transform(y) ~ x + f, con, table = "dq"
 
 ## an R function with no SQL translation: evaluated in R, with a message
 hard <- function(v) vapply(v, function(a) a^2 + 1, 0)
-expect_message(lm_xtx(y ~ x + f, con, table = "d", weights = hard(x)), "Evaluated in R: `hard(x)`", fixed = TRUE)
+expect_message(lm_xtx(y ~ x + f, con, table = "d", weights = hard(x)), "Evaluated in R: weights `hard(x)`", fixed = TRUE)
 check_methods(suppressMessages(lm_xtx(y ~ x + f, con, table = "d", weights = hard(x))),
               lm(y ~ x + f, d, weights = hard(x)), "R expressions, evaluated in R")
 ## Known difference (XtX): two expressions evaluated in R (weights and subset) fail: "Columns built on two different branches

@@ -43,7 +43,7 @@ columns, as in \code{\link[=lm_xtx]{lm_xtx()}}.}
 
 \item{control}{A list of arguments of \code{\link[stats:glm.control]{stats::glm.control()}}.}
 
-\item{model}{Keep the model frame and its design matrix, for
+\item{model}{Keep the design matrix, response, weights and offset, for
 \code{\link[=residuals]{residuals()}}, \code{\link[=fitted]{fitted()}} and \code{\link[=predict]{predict()}} without \code{newdata}.}
 
 \item{y}{With a design matrix as first argument, the response: a numeric
@@ -100,7 +100,7 @@ error.
 \strong{What is kept.} As in \code{\link[=lm_xtx]{lm_xtx()}}: the coefficients, the unscaled
 covariance of the last weighted least squares problem (as in
 \code{\link[=summary.glm]{summary.glm()}}), the deviances, AIC, degrees of freedom, the number of
-iterations, and, with \code{model = TRUE}, the model frame and design, from
+iterations, and, with \code{model = TRUE}, the design, response, weights and offset, from
 which \code{\link[=residuals]{residuals()}}, \code{\link[=fitted]{fitted()}} and \code{\link[=predict]{predict()}} are recomputed.
 
 \strong{Methods.} \code{\link[=coef]{coef()}}, \code{\link[=vcov]{vcov()}} (\code{NA} for aliased coefficients, scaled

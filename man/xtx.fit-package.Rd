@@ -17,7 +17,7 @@ matrices and remote data (DuckDB tables, Parquet files; see
 The package holds everything that is about fitting: the input stage,
 weighted least squares, GLM families as functions of columns and the
 fits themselves. It reaches 'XtX' only through its documented, exported
-functions: \code{\link[XtX:design_matrix]{XtX::design_matrix()}}, the base R methods of designs and
+functions: \code{\link[XtX:design_matrix]{XtX::design_matrix()}}, \code{\link[XtX:design_matrices]{XtX::design_matrices()}}, the base R methods of designs and
 columns (\link[XtX:design_methods]{XtX::design_methods}: products, \code{qr()}, \code{with()}, row
 subsets), \code{\link[XtX:design_statistic]{XtX::design_statistic()}}, \code{\link[XtX:design_groups]{XtX::design_groups()}} and
 \code{\link[XtX:quadratic_diagonal]{XtX::quadratic_diagonal()}}.

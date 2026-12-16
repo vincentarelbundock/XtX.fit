@@ -46,8 +46,11 @@ terms.xtx_fit <- function(x, ...) {
 
 #' @export
 model.frame.xtx_fit <- function(formula, ...) {
-    if (is.null(formula$model)) stop("The fit has no model frame: refit with `model = TRUE`.", call. = FALSE)
-    formula$model
+    ## (the fit keeps no frame: it is built again from the data of the call,
+    ## as model.frame.lm() does for a fit with `model = FALSE`)
+    if (is.null(formula$frame_call))
+        stop("The fit has no model frame: it was not fitted on a data frame.", call. = FALSE)
+    eval(formula$frame_call, formula$env)
 }
 
 ## ---- covariance ----------------------------------------------------------------

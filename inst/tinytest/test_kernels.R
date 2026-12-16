@@ -105,3 +105,54 @@ if (requireNamespace("duckdb", quietly = TRUE)) {
                  nf$xf_c_binomial_ll(tr, yb, Wp, p), tolerance = 1e-12)
     test_con_done(con)
 }
+
+## the sums and counts of the checks of a GLM: the kernel against the generic
+## code (a name on the response keeps the columns out of the kernel), on values
+## that the checks refuse, missing and infinite ones included
+all_keys <- c("out01", "frac", "frac2", "negy", "nonposy", "zeroy")
+cf <- list(binomial = TRUE, aic = "gaussian")
+odd <- c(-1, 0, 0.5, 1, 2.5, NA, NaN, Inf, -Inf)
+for (aic in c("gaussian", "poisson", "inverse.gaussian")) {
+    for (bad in c(FALSE, TRUE)) {
+        cf$aic <- aic
+        val <- function(x) if (bad) c(odd, x[-seq_along(odd)]) else x
+        cols <- list(y = val(runif(n)), w = rev(val(runif(n))), n = val(rpois(n, 3) + 0),
+                     a = val(rpois(n, 3) + 0.5 * (runif(n) < 0.1)), b = rev(val(rpois(n, 3) + 0)), cbind = TRUE)
+        slow <- cols
+        names(slow$y) <- seq_len(n)
+        k <- suppressWarnings(nf$xf_c_glm_check_sums(cols, cf, all_keys))
+        g <- suppressWarnings(nf$xf_c_glm_check_sums(slow, cf, all_keys))
+        ## (the generic code leaves at zero the sums its family does not read)
+        unused <- c(if (aic != "gaussian") "slw", if (aic != "inverse.gaussian") "ly", if (aic != "poisson") "nonint")
+        keep <- setdiff(names(g), unused)
+        expect_identical(k[keep], g[keep])
+    }
+}
+
+## the state of a step of IRLS: the kernel against the generic code, for every
+## deviance, with values that are not valid, missing and infinite ones included
+fams <- list(gaussian(), gaussian("inverse"), binomial(), binomial("probit"), quasibinomial(), poisson(),
+             poisson("sqrt"), Gamma(), Gamma("log"), inverse.gaussian(), quasi(variance = "mu^2", link = "log"),
+             quasi(variance = "mu(1-mu)", link = "logit"), quasi(variance = "mu", link = "log"))
+odd <- c(-1, 0, 1, NA, NaN, Inf, -Inf, 1e-20, 1 - 1e-20)
+for (fam in fams) {
+    cfam <- nf$xf_column_family(fam)
+    for (bad in c(FALSE, TRUE)) {
+        m <- runif(n, 0.05, 0.95)
+        e <- runif(n, 0.1, 2)
+        if (bad) {
+            m[seq_along(odd)] <- odd
+            e[20L + seq_along(odd)] <- odd
+        }
+        r <- if (cfam$binomial) rbinom(n, 1, 0.5) + 0 else runif(n, 0.1, 3)
+        ww <- runif(n)
+        slow <- r
+        names(slow) <- seq_len(n)
+        k <- suppressWarnings(nf$xf_c_glm_state(r, m, ww, e, cfam))
+        g <- suppressWarnings(nf$xf_c_glm_state(slow, m, ww, e, cfam))
+        ## (a sum over NA and NaN values is one or the other: the fit only asks
+        ## whether the deviance is finite)
+        na <- function(x) replace(x, is.na(x), NA_real_)
+        expect_identical(na(k), na(g))
+    }
+}
