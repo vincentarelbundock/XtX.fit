@@ -127,7 +127,8 @@ glm_xtx <- function(formula, family = stats::gaussian, data, weights, na.action,
     data <- if (missing(data)) NULL else data
     ## the design and the columns of a data frame, remote data or a design
     ## matrix (problem.R)
-    P <- xf_problem(cl, parent.frame(), formula, data, contrasts, xf_dots(...), family = cf, frame = environment())
+    P <- xf_problem(cl, parent.frame(), formula, data, contrasts, xf_dots(...), family = cf,
+                    frame = environment(), optimize = !is.null(optimizer))
     if (!is.null(optimizer)) return(xo_fit(P, family, start, optimizer))
     est <- xf_glm_fit(P$x, P$cols, family, start, control, P$intercept)
     est$formula <- P$formula

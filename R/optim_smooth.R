@@ -32,25 +32,37 @@ xo_pcg <- function(A, rhs, precondition, tol, maxit) {
     list(direction = d, iter = i)
 }
 
-## Armijo search. Only one forward product per direction, including when
-## the first step leaves the domain of the objective.
-xo_search <- function(P, b, e, d, slope) {
+## Armijo search. Direct native Newton carries coefficient-space summaries.
+## Other methods reuse one forward product over the line search.
+xo_search <- function(P, b, e, d, slope, products = NULL, current = NULL) {
     if (!is.finite(slope) || slope >= 0) return(NULL)
-    de <- P$mult(d)
-    base <- P$loss(b, e)
+    if (is.null(products)) de <- P$mult(d)
+    base <- if (is.null(products)) P$loss(b, e) else current$value
     slack <- 8 * .Machine$double.eps * max(1, abs(base))
     step <- 1
     for (i in seq_len(60L)) {
         trial <- b + step * d
-        eta <- e + step * de
-        value <- P$loss(trial, eta)
+        if (is.null(products)) {
+            eta <- e + step * de
+            value <- P$loss(trial, eta)
+        } else {
+            state <- products(trial)
+            value <- if (is.null(state)) Inf else state$value
+        }
         if (is.finite(value) && value <= base + 1e-4 * step * slope + slack) {
             ## When the expected decrease is below rounding error, the
             ## objective alone can accept oscillations across the optimum.
             ## Check the directional derivative without another X product.
-            if (-step * slope > 100 * slack ||
-                sum(P$score(eta) * de) + sum(P$pen$ridge * trial * d) <= -0.9 * slope)
-                return(list(b = trial, eta = eta))
+            if (-step * slope <= 100 * slack) {
+                deriv <- if (is.null(products)) sum(P$score(eta) * de) + sum(P$pen$ridge * trial * d) else
+                    sum(state$gradient * d)
+                if (!(deriv <= -0.9 * slope)) {
+                    step <- step / 2
+                    next
+                }
+            }
+            if (!is.null(products)) return(list(b = trial, state = state))
+            return(list(b = trial, eta = eta))
         }
         step <- step / 2
     }
@@ -59,8 +71,7 @@ xo_search <- function(P, b, e, d, slope) {
 
 ## A small full-rank problem can use one factorization per step.
 ## Reject numerically singular systems before taking a Newton step.
-xo_direct <- function(X, h, ridge, g) {
-    H <- if (is.matrix(X)) crossprod(X, h * X) else crossprod(X, weights = h)
+xo_direct <- function(H, ridge, g) {
     diag(H) <- diag(H) + ridge
     R <- tryCatch(chol(H), error = function(e) NULL)
     if (is.null(R) || rcond(R, triangular = TRUE) < sqrt(.Machine$double.eps)) return(NULL)
@@ -73,7 +84,23 @@ xo_newton <- function(P, b, method, auto, quadratic) {
     plan <- NULL
     inner <- 0L
     fixed <- NULL
-    e <- P$eta(b)
+    products <- state <- e <- NULL
+    if (method == "newton" && P$native) {
+        plan <- XtX::design_prepare(P$X, cells = ctl$cells)
+        products <- function(beta) {
+            if (any(!is.finite(beta))) return(NULL)
+            keys <- c("value", "gradient", if (is.null(fixed)) "hessian")
+            z <- tryCatch(XtX::design_products(plan, beta, P$kernel, offset = P$offset, outputs = keys),
+                          xtx_invalid_trial = function(e) NULL)
+            if (is.null(z)) return(NULL)
+            z$value <- z$value + sum(ridge * beta^2) / 2
+            z$gradient <- z$gradient + ridge * beta
+            if (is.finite(z$value) && all(is.finite(z$gradient)) && all(is.finite(z$hessian))) z
+        }
+        state <- products(b)
+        if (is.null(state)) stop("Invalid initial point. Supply a feasible start.")
+        if (quadratic) fixed <- state$hessian
+    } else e <- P$eta(b)
     reason <- "iteration limit"
     for (i in 0:ctl$maxit) {
         ## Native objectives already computed both row derivatives.
@@ -81,8 +108,10 @@ xo_newton <- function(P, b, method, auto, quadratic) {
         ## stateful and need no curvature at a converged iterate.
         ## A quadratic reuses its operator across refinements. Check
         ## the next score without building the same tables again.
-        op <- fixed
-        if (method != "newton" && P$native && is.null(op)) {
+        op <- if (method != "newton") fixed
+        if (!is.null(products)) {
+            g <- state$gradient
+        } else if (method != "newton" && P$native && is.null(op)) {
             if (is.null(plan)) plan <- XtX::design_prepare(P$X, cells = ctl$cells)
             op <- XtX::gram_operator(plan, P$curvature(e), ridge,
                                      blocks = ctl$preconditioner != "diagonal", rhs = P$score(e))
@@ -91,12 +120,19 @@ xo_newton <- function(P, b, method, auto, quadratic) {
         err <- max(abs(g))
         if (i == 0L) initial <- err
         if (err <= ctl$tol || i == ctl$maxit) break
-        if (is.null(op)) h <- P$curvature(e)
+        if (is.null(op) && is.null(products)) h <- P$curvature(e)
         if (method == "newton") {
-            d <- xo_direct(P$X, h, ridge, g)
+            H <- if (!is.null(products)) fixed %||% state$hessian else
+                if (is.matrix(P$X)) crossprod(P$X, h * P$X) else crossprod(P$X, weights = h)
+            d <- xo_direct(H, ridge, g)
             if (is.null(d)) {
                 if (!auto) stop("Singular Hessian. Try newton_cg or a ridge penalty.")
                 method <- if (quadratic) "pcg" else "newton_cg"
+                if (!is.null(products)) {
+                    products <- state <- fixed <- NULL
+                    e <- P$eta(b)
+                    h <- P$curvature(e)
+                }
             }
         }
         if (method != "newton") {
@@ -115,17 +151,19 @@ xo_newton <- function(P, b, method, auto, quadratic) {
             d <- cg$direction
         }
         if (sum(d * g) >= 0) d <- -g
-        next_step <- xo_search(P, b, e, d, sum(d * g))
+        next_step <- xo_search(P, b, e, d, sum(d * g), products, state)
         if (is.null(next_step)) {
             reason <- "line search failed"
             break
         }
         b <- next_step$b
         e <- next_step$eta
+        state <- next_step$state
     }
     result <- xo_result(b, i, err, ctl$tol, reason)
     result$method <- method
     result$cg_iter <- inner
+    if (!is.null(state)) result$value <- state$value
     result
 }
 

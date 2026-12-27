@@ -36,7 +36,7 @@ xo_problem <- function(X, y, w, offset, obj, pen, ctl) {
     trans <- function(r) drop(crossprod(X, r))
     eta <- function(b) if (any(b != 0)) mult(b) + offset else offset
     native <- !is.null(obj$kind)
-    if (native) kernel <- xo_kernel(obj$kind, y, w, ctl$delta)
+    kernel <- if (native) xo_kernel(obj$kind, y, w, ctl$delta)
     ## The accepted line-search point is ordinarily the next iterate.
     ## Cache only this last state, never a history of n-vectors.
     last <- state <- NULL
@@ -72,7 +72,8 @@ xo_problem <- function(X, y, w, offset, obj, pen, ctl) {
         h
     }
     list(X = X, y = y, w = w, offset = offset, pen = pen, ctl = ctl, native = native, mult = mult,
-         trans = trans, eta = eta, loss = loss, score = score, grad = grad, curvature = curvature)
+         trans = trans, eta = eta, loss = loss, score = score, grad = grad, curvature = curvature,
+         kernel = kernel)
 }
 
 #' Optimize an observation-wise loss on a structured design
@@ -282,7 +283,8 @@ optimize_xtx <- function(X, y, objective = "least_squares", method = "auto",
     if (method %in% c("newton", "newton_cg") && !has_curvature)
         stop("This method requires a hessian function.")
     P <- xo_problem(X, y, w, offset, obj, pen, ctl)
-    if (!is.finite(P$loss(b, P$eta(b)) + pen$value(b))) stop("Invalid initial point. Supply a feasible start.")
+    if (!(method == "newton" && P$native) && !is.finite(P$loss(b, P$eta(b)) + pen$value(b)))
+        stop("Invalid initial point. Supply a feasible start.")
     result <- switch(method,
         lbfgs = xo_lbfgs(P, b),
         fista = xo_fista(P, b),
@@ -294,7 +296,7 @@ optimize_xtx <- function(X, y, objective = "least_squares", method = "auto",
     result$coefficients <- b
     result$method <- result$method %||% method
     result$linear.predictors <- P$eta(b)
-    result$value <- P$loss(b, result$linear.predictors) + pen$value(b)
+    if (is.null(result$value)) result$value <- P$loss(b, result$linear.predictors) + pen$value(b)
     class(result) <- "xtx_optim"
     result
 }

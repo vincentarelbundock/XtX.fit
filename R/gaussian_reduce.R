@@ -5,7 +5,6 @@ xo_gaussian_quadratic <- function(X, y, weights, offset, ridge, prepare) {
     p <- ncol(X)
     origin <- numeric(p)
     inputs <- function(D, y, w, off) {
-        if (!XtX::design_finite(D)) stop("Design contains non-finite values.")
         a <- prepare(y, w, off, nrow(D))
         z <- a$y
         if (!is.null(a$off)) {
@@ -17,8 +16,9 @@ xo_gaussian_quadratic <- function(X, y, weights, offset, ridge, prepare) {
     }
     moments <- function(D, y, w, off) {
         a <- inputs(D, y, w, off)
-        m <- XtX::augmented_gram(D, a$z, weights = a$w, centered = FALSE)
-        list(H = m$xtx, rhs = as.vector(m$xty), yy = m$yty, totals = a$totals)
+        keys <- if (is.null(a$w)) c("xtx", "xty", "yty") else c("xtwx", "xtwy", "ytwy")
+        m <- XtX::design_products(D, y = a$z, w = a$w, outputs = keys)
+        list(H = m[[1L]], rhs = as.vector(m[[2L]]), yy = as.numeric(m[[3L]]), totals = a$totals)
     }
     ## DuckDB can materialize a complete Arrow result before returning
     ## the first batch. Keep unweighted SQL moments in the database.
@@ -27,12 +27,12 @@ xo_gaussian_quadratic <- function(X, y, weights, offset, ridge, prepare) {
         is.null(X$scale) && is.null(X$evaluated) && is.null(weights) && is.null(offset) &&
         (inherits(y, "xtx_column") || is.character(y) || inherits(y, "SQL"))
     if (sql) {
-        z <- XtX::augmented_gram(X, y, centered = FALSE)
+        z <- XtX::design_products(X, y = y, outputs = c("xtx", "xty", "yty"))
         if (length(z$xty) != p || length(z$yty) != 1L) stop("Supply one response per row.")
         if (!is.finite(z$yty) || any(!is.finite(z$xty)) || any(!is.finite(z$xtx)))
             stop("Non-finite Gaussian moments. Check the response and design.")
         m <- list(H = z$xtx, rhs = as.vector(z$xty), yy = as.numeric(z$yty),
-                  totals = c(n = z$n, positive = z$n))
+                  totals = c(n = nrow(X), positive = nrow(X)))
     } else {
         m <- XtX::design_reduce(X, moments, y = y, w = weights, off = offset)
     }

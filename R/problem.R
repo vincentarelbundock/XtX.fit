@@ -35,7 +35,7 @@
 ## `offset_call` (the `offset` argument as given) and `design` (whether the
 ## first argument was a design matrix).
 xf_problem <- function(call, env, formula, data = NULL, contrasts = NULL, dots = list(), family = NULL,
-                       frame = NULL) {
+                       frame = NULL, optimize = FALSE) {
     design <- inherits(formula, "xtx_matrix")
     P <- if (design) {
         xf_problem_design(formula, xf_frame_arg(call, frame, "y"), xf_frame_arg(call, frame, "weights"),
@@ -48,6 +48,9 @@ xf_problem <- function(call, env, formula, data = NULL, contrasts = NULL, dots =
     r <- xf_response(P$response, family)
     P$cols <- if (is.null(family)) {
         list(y = r$y, w = P$w, off = P$off)
+    } else if (optimize && !r$cbind && is.null(P$w)) {
+        # The optimizer accepts implicit unit weights and needs no trial counts.
+        list(y = r$y, w = NULL, off = P$off, cbind = FALSE, weighted = FALSE, y0 = r$y)
     } else {
         xf_glm_cols(r$y, r$a, r$b, P$w %||% xf_const(P$x, 1), P$off, family, r$cbind, weighted = !is.null(P$w))
     }

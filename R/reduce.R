@@ -31,14 +31,19 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control)
     ## Normalize once for a resident design. For a stream normalize each
     ## batch, including the case of an empty binomial trial.
     prepare <- function(y, w, off, n) {
-        if (is.null(w)) w <- rep(1, n)
+        # Only compression, custom callbacks and trial counts need explicit
+        # unit weights. Native row kernels accept NULL for unweighted data.
+        if (is.null(w) && (compress || is.null(kind) || is.matrix(y))) w <- rep(1, n)
         ## Native kernels validate the normalized values. Guard dimensions
         ## before conversion and check trial weights before multiplying.
-        if (is.null(kind) || (gaussian && batched) || (identical(kind, 2L) && is.matrix(y))) {
-            xo_vector(w, n, "weights")
-            if (any(w < 0)) stop("Use nonnegative weights.")
-        } else if (!is.numeric(w) || length(w) != n || !is.null(dim(w))) {
-            stop("Supply one numeric weight per row.")
+        if (!is.null(w)) {
+            if (is.null(kind) || (gaussian && batched) || (identical(kind, 2L) && is.matrix(y))) {
+                xo_vector(w, n, "weights")
+                if (any(w < 0)) stop("Use nonnegative weights.")
+            } else if (!is.numeric(w) || length(w) != n || !is.null(dim(w))) {
+                stop("Supply one numeric weight per row.")
+            }
+            w <- as.double(w)
         }
         if (!is.null(off)) xo_vector(off, n, "offset")
         if (identical(kind, 2L)) {
@@ -58,7 +63,7 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control)
         if (is.null(kind) || (gaussian && batched)) xo_vector(y, n, "y")
         else if (!is.numeric(y) || length(y) != n || !is.null(dim(y)))
             stop("Supply one numeric response per row.")
-        list(y = as.double(y), w = as.double(w), off = off)
+        list(y = as.double(y), w = w, off = off)
     }
     if (!batched) {
         a <- prepare(y, weights, offset, nrow(X))
@@ -128,12 +133,12 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control)
         if (identical(kind, 2L)) {
             j <- y > 0 & y < 1
             z <- y[j]
-            constant <- sum(w[j] * (z * log(z) + (1 - z) * log1p(-z)))
+            constant <- sum((if (is.null(w)) 1 else w[j]) * (z * log(z) + (1 - z) * log1p(-z)))
         } else if (identical(kind, 3L)) {
             j <- y > 0
-            constant <- sum(w[j] * y[j] * (log(y[j]) - 1))
+            constant <- sum((if (is.null(w)) 1 else w[j]) * y[j] * (log(y[j]) - 1))
         }
-        c(n = length(y), positive = sum(w > 0), constant = constant)
+        c(n = length(y), positive = if (is.null(w)) length(y) else sum(w > 0), constant = constant)
     }
     fixed <- identical(kind, 1L) || (is.null(kind) && isTRUE(objective$constant_hessian))
     if (is.null(kind) && !is.null(objective$constant_hessian))
@@ -147,7 +152,7 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control)
         if (is.matrix(D)) crossprod(D, h * D) else crossprod(D, weights = h)
     }
     factorize <- function(s) {
-        H <- s$info
+        H <- s$hessian
         if (is.null(H)) {
             ## A small decrement can still be followed by a large change
             ## in deviance. Recover deferred curvature without another read.
@@ -166,7 +171,7 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control)
         ## callback errors, including invalid dimensions, must propagate.
         invalid <- function() stop(errorCondition("Invalid trial point", class = "xo_invalid"))
         batch <- function(D, y, w, off) {
-            if (!is.null(kind) && is.null(predictor)) {
+            if (!is.null(kind)) {
                 if (any(!is.finite(b))) invalid()
                 if (is.null(kernel)) {
                     K <- xo_kernel(kind, y, w, ctl$delta)
@@ -177,8 +182,11 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control)
                     design <- plan
                 }
                 if (initial) totals <- summarize(D, y, w)
-                outputs <- c("value", "gradient", if (need_info) "info", if (!batched) "eta")
-                part <- XtX::design_eval(design, b, K, outputs = outputs, offset = off)
+                # Keep a predictor only when this is a candidate final step.
+                # All earlier native steps return coefficient-sized summaries.
+                keep_eta <- last && !batched && is.null(patterns)
+                outputs <- c("value", "gradient", if (need_info) "hessian", if (keep_eta) "eta")
+                part <- XtX::design_products(design, b, K, outputs = outputs, offset = off)
                 part$n <- length(y)
                 if (initial) part$totals <- totals
                 return(part)
@@ -192,26 +200,19 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control)
                 if (!is.null(off)) eta <- eta + off
             }
             if (any(!is.finite(eta))) invalid()
-            if (!is.null(kind)) {
-                state <- kernel(eta)
-                value <- state[[1L]]
-                g <- state[[2L]]
-                h <- state[[3L]]
-            } else {
-                term <- function(f) {
-                    v <- f(y, eta)
-                    if (!is.numeric(v) || length(v) != length(y) || !is.null(dim(v)))
-                        stop("Supply one numeric value per row.")
-                    v <- w * v
-                    v[w == 0] <- 0
-                    if (any(!is.finite(v))) invalid()
-                    v
-                }
-                value <- sum(term(obj$loss))
-                g <- term(obj$gradient)
-                h <- if (initial || !fixed) term(obj$hessian)
-                if (any(h < 0)) stop("Curvature must be nonnegative.")
+            term <- function(f) {
+                v <- f(y, eta)
+                if (!is.numeric(v) || length(v) != length(y) || !is.null(dim(v)))
+                    stop("Supply one numeric value per row.")
+                v <- w * v
+                v[w == 0] <- 0
+                if (any(!is.finite(v))) invalid()
+                v
             }
+            value <- sum(term(obj$loss))
+            g <- term(obj$gradient)
+            h <- if (initial || !fixed) term(obj$hessian)
+            if (any(h < 0)) stop("Curvature must be nonnegative.")
             if (!is.finite(value) || any(!is.finite(h))) invalid()
             part <- list(value = value, gradient = drop(crossprod(D, g)), n = length(y))
             if (initial) part$totals <- totals
@@ -219,7 +220,7 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control)
             ## A stream must accumulate it while the batch is available.
             if (!batched) part$eta <- eta
             if (initial || !fixed) {
-                if (batched || !is.null(patterns)) part$info <- gram(D, h) else part$h <- h
+                if (batched || !is.null(patterns)) part$hessian <- gram(D, h) else part$h <- h
             }
             part
         }
@@ -233,7 +234,7 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control)
         }
         constant <- if (initial) s$totals[["constant"]] else totals[["constant"]]
         s$dev <- 2 * (s$value + constant)
-        if (!is.finite(s$dev) || any(!is.finite(s$gradient)) || any(!is.finite(s$info))) return(NULL)
+        if (!is.finite(s$dev) || any(!is.finite(s$gradient)) || any(!is.finite(s$hessian))) return(NULL)
         s
     }
     if (gaussian && batched) {
@@ -281,7 +282,7 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control)
             }
             if (accepted || small) break
             step <- step / 2
-            if (!batched && is.null(patterns)) {
+            if (is.null(kind) && !batched && is.null(patterns)) {
                 ## Cache the directional product only on backtracking.
                 direction <- if (is.null(direction)) drop(X %*% step) else direction / 2
                 if (any(!is.finite(direction))) direction <- NULL
@@ -312,8 +313,9 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control)
     result$compression_reason <- compression_reason
     if (result$compressed) result$patterns <- length(patterns$y)
     if (!batched) {
-        result$linear.predictors <- if (result$compressed && iter > 0L)
-            drop(X %*% beta) + (offset %||% 0) else s$eta
+        # An iteration limit, failed step, or compression may leave no
+        # predictor for the original rows. Form it only for the final fit.
+        result$linear.predictors <- s$eta %||% (drop(X %*% beta) + (offset %||% 0))
     }
     if (!is.null(kind) && kind %in% 1:3 && !ridge) {
         result$deviance <- max(0, s$dev)

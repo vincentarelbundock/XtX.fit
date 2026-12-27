@@ -230,14 +230,6 @@ print.summary.xtx_fit <- function(x, digits = max(3L, getOption("digits") - 3L),
 
 ## ---- results with one value per row -------------------------------------------------
 
-## The linear predictor of a fit on the rows of design x, without the
-## offset: X b (aliased coefficients count as zero).
-xf_eta <- function(object, x) {
-    b <- object$coefficients
-    b[is.na(b)] <- 0
-    if (ncol(x) == 0L) xf_const(x, 0) else xf_mult(x, unname(b))
-}
-
 ## The rows a method works on, with their linear predictor: those of the
 ## fit (`newdata` NULL: the data it kept, with the response `y` and the
 ## weights `w`) or those of new data (a data frame, or remote data with the
@@ -245,7 +237,7 @@ xf_eta <- function(object, x) {
 ## (the design), xb (the linear predictor without the offset), eta (with
 ## it), off, y, w, na_act). `what`: the caller, for the error of a fit
 ## without its data. One description for both backends.
-xf_rows <- function(object, newdata = NULL, na.action = stats::na.pass, dots = list(), what) {
+xf_rows <- function(object, newdata = NULL, na.action = stats::na.pass, dots = list(), what, uncertainty = FALSE) {
     if (is.null(newdata)) {
         if (length(dots)) stop("Unknown arguments: ", paste(names(dots), collapse = ", "), call. = FALSE)
         d <- object$data
@@ -253,13 +245,35 @@ xf_rows <- function(object, newdata = NULL, na.action = stats::na.pass, dots = l
             stop(sprintf("%s needs the fit's data: refit with `model = TRUE`, or use `predict(fit, newdata)`.", what),
                  call. = FALSE)
         r <- list(x = d$design, off = d$offset, y = d$y, w = d$weights, na_act = object$na.action)
-        r$xb <- xf_eta(object, r$x)
     } else {
         nd <- xf_newdata(object, newdata, na.action, dots)
         r <- list(x = nd$D, off = nd$off)
-        ## (as predict.lm(), only predictions on new data are checked)
-        r$xb <- xf_estimable(object, r$x, xf_eta(object, r$x))
     }
+    x <- r$x
+    b <- unname(object$coefficients)
+    b[is.na(b)] <- 0
+    if (!ncol(x)) {
+        r$xb <- xf_const(x, 0)
+        if (uncertainty) r$variance <- r$xb
+    } else if (uncertainty) {
+        V <- object$cov.unscaled
+        V[is.na(V)] <- 0
+        # Prediction with na.pass must retain incomplete rows. Prepared
+        # designs require finite entries, so use the ordinary products there.
+        z <- tryCatch(XtX::design_products(x, b, V = V, outputs = c("xb", "diag_xvxt")),
+                      error = function(e) {
+                          if (inherits(x, "xtx_remote") || (nrow(x) && XtX::design_finite(x))) stop(e)
+                          NULL
+                      })
+        if (is.null(z)) {
+            r$xb <- xf_mult(x, b)
+            r$variance <- quadratic_diagonal(x, V)
+        } else {
+            r$xb <- z$xb
+            r$variance <- z$diag_xvxt
+        }
+    } else r$xb <- xf_mult(x, b)
+    if (!is.null(newdata)) r$xb <- xf_estimable(object, x, r$xb)
     r$eta <- if (is.null(r$off)) r$xb else r$xb + r$off
     r
 }
@@ -400,7 +414,8 @@ predict.xtx_lm <- function(object, newdata = NULL, se.fit = FALSE,
     interval <- match.arg(interval)
     checkmate::assert_flag(se.fit)
     checkmate::assert_number(level, lower = 0, upper = 1)
-    r <- xf_rows(object, newdata, na.action, list(...), "predict() without `newdata`")
+    r <- xf_rows(object, newdata, na.action, list(...), "predict() without `newdata`",
+                 uncertainty = se.fit || interval != "none")
     fit <- r$eta
     cols <- list(.fitted = fit)
     if (!se.fit && interval == "none") return(xf_output(r, cols))
@@ -408,9 +423,7 @@ predict.xtx_lm <- function(object, newdata = NULL, se.fit = FALSE,
     ## residual variance (NaN for a saturated fit, as in predict.lm())
     x <- r$x
     res_var <- object$sigma^2
-    V <- object$cov.unscaled
-    V[is.na(V)] <- 0
-    se <- sqrt((if (ncol(x) == 0L) xf_const(fit, 0) else quadratic_diagonal(x, V)) * res_var)
+    se <- sqrt(r$variance * res_var)
     if (se.fit) cols$.se.fit <- se
     if (interval != "none") {
         pred_var <- res_var
@@ -456,11 +469,18 @@ predict.xtx_lm <- function(object, newdata = NULL, se.fit = FALSE,
 #' @rdname glm_xtx
 #' @export
 predict.xtx_glm <- function(object, newdata = NULL, type = c("link", "response"),
-                            na.action = stats::na.pass, ...) {
+                            na.action = stats::na.pass, se.fit = FALSE, ...) {
     type <- match.arg(type)
-    r <- xf_rows(object, newdata, na.action, list(...), "predict() without `newdata`")
+    checkmate::assert_flag(se.fit)
+    r <- xf_rows(object, newdata, na.action, list(...), "predict() without `newdata`", uncertainty = se.fit)
     eta <- r$eta
-    ## (a linear predictor that is NA stays NA under the inverse link)
-    if (type == "response") eta <- xf_ifelse(!is.na(eta), xf_column_family(object$family)$linkinv(eta), eta)
-    xf_output(r, list(.fitted = eta))
+    cf <- xf_column_family(object$family)
+    fit <- if (type == "response") xf_ifelse(!is.na(eta), cf$linkinv(eta), eta) else eta
+    pred <- xf_output(r, list(.fitted = fit))
+    if (!se.fit) return(pred)
+    dispersion <- xf_dispersion(object)$value
+    se <- sqrt(r$variance * dispersion)
+    if (type == "response") se <- se * abs(xf_glm_mu_eta(cf, eta, fit))
+    list(fit = pred, se.fit = xf_output(r, list(.se.fit = se), ".se.fit"),
+         residual.scale = sqrt(dispersion))
 }
