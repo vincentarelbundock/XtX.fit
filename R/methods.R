@@ -240,6 +240,12 @@ print.summary.xtx_fit <- function(x, digits = max(3L, getOption("digits") - 3L),
 xf_rows <- function(object, newdata = NULL, na.action = stats::na.pass, dots = list(), what, uncertainty = FALSE) {
     if (is.null(newdata)) {
         if (length(dots)) stop("Unknown arguments: ", paste(names(dots), collapse = ", "), call. = FALSE)
+        if (!is.null(object$linear.predictors)) {
+            if (uncertainty)
+                stop("This fit keeps no design. Supply `newdata` for prediction standard errors.", call. = FALSE)
+            return(list(eta = object$linear.predictors, mu = object$fitted.values, y = object$y,
+                        w = object$prior.weights, na_act = object$na.action, row_names = object$row.names))
+        }
         d <- object$data
         if (is.null(d))
             stop(sprintf("%s needs the fit's data: refit with `model = TRUE`, or use `predict(fit, newdata)`.", what),
@@ -285,6 +291,10 @@ xf_rows <- function(object, newdata = NULL, na.action = stats::na.pass, dots = l
 xf_output <- function(r, cols, value = ".fitted", pad = stats::napredict) {
     v <- cols[[value]]
     if (xf_is_column(v)) return(v)
+    if (is.null(r$x)) {
+        names(v) <- r$row_names
+        return(pad(r$na_act, v))
+    }
     xf_na_pad(r$na_act, v, r$x, pad)
 }
 
@@ -365,7 +375,7 @@ xf_estimable <- function(object, x, eta, tol = 1e-06) {
 fitted.xtx_fit <- function(object, ...) {
     r <- xf_rows(object, what = "fitted()")
     if (is.null(object$family)) return(xf_output(r, list(.fitted = r$eta, .resid = xf_lm_resid(r))))
-    xf_output(r, list(.fitted = xf_column_family(object$family)$linkinv(r$eta)))
+    xf_output(r, list(.fitted = r$mu %||% xf_column_family(object$family)$linkinv(r$eta)))
 }
 
 ## (remotely the remote design with the columns .fitted and .resid, which
@@ -383,7 +393,7 @@ residuals.xtx_glm <- function(object, type = c("deviance", "pearson", "working",
     cf <- xf_column_family(object$family)
     y <- r$y
     w <- r$w
-    mu <- cf$linkinv(r$eta)
+    mu <- r$mu %||% cf$linkinv(r$eta)
     res <- switch(type,
                   deviance = if (object$df.residual > 0) {
                       ## (a NaN deviance stays NaN, as in R)
@@ -391,7 +401,7 @@ residuals.xtx_glm <- function(object, type = c("deviance", "pearson", "working",
                       xf_ifelse(y > mu, dd, -dd)
                   } else 0 * mu,
                   pearson = (y - mu) * sqrt(w) / sqrt(cf$variance(mu)),
-                  working = (y - mu) / cf$mu.eta(r$eta),
+                  working = object$residuals %||% ((y - mu) / cf$mu.eta(r$eta)),
                   response = y - mu)
     xf_output(r, list(.fitted = mu, .resid = res), ".resid", stats::naresid)
 }
@@ -475,7 +485,7 @@ predict.xtx_glm <- function(object, newdata = NULL, type = c("link", "response")
     r <- xf_rows(object, newdata, na.action, list(...), "predict() without `newdata`", uncertainty = se.fit)
     eta <- r$eta
     cf <- xf_column_family(object$family)
-    fit <- if (type == "response") xf_ifelse(!is.na(eta), cf$linkinv(eta), eta) else eta
+    fit <- if (type == "response") r$mu %||% xf_ifelse(!is.na(eta), cf$linkinv(eta), eta) else eta
     pred <- xf_output(r, list(.fitted = fit))
     if (!se.fit) return(pred)
     dispersion <- xf_dispersion(object)$value

@@ -1,6 +1,6 @@
 ## All calls to the reader use the same coefficients within a pass. Only
 ## summaries and, optionally, a bounded pattern table cross batches.
-xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control) {
+xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control, keep_weights = FALSE) {
     xo_names(control, c("tol", "maxit", "delta", "information", "compress"), "control")
     information <- control$information %||% "previous"
     checkmate::assert_choice(information, c("previous", "estimate"))
@@ -265,7 +265,10 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control)
     ## decrement and a small relative change on a full step.
     for (i in seq_len(ctl$maxit)) {
         ## Fixed curvature includes the prior weights and ridge.
-        if (i == 1L || !fixed) U <- factorize(s)
+        if (i == 1L || !fixed) {
+            U <- factorize(s)
+            info_beta <- beta
+        }
         z <- forwardsolve(t(U), s$gradient)
         step <- backsolve(U, z)
         small <- (batched || i > 1L) && sum(z^2) / (0.1 + abs(s$dev)) < ctl$tol
@@ -326,6 +329,17 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control)
         df <- result$nobs - p
         estimate <- kind == 1L
         result$dispersion <- if (!estimate) 1 else if (df > 0) result$deviance / df else NaN
+        if (keep_weights && !batched && !gaussian) {
+            # Recover the row weights of the reported information matrix
+            # once, without retaining a vector from each Newton step.
+            if (information == "estimate") info_beta <- beta
+            if (!is.null(patterns)) {
+                plan <- prepared(X)
+                kernel <- xo_kernel(kind, y, weights, ctl$delta)
+            }
+            result$weights <- XtX::design_products(plan, info_beta, kernel, offset = offset,
+                                                    outputs = "curvature")$curvature
+        }
     }
     class(result) <- c("xtx_reduced", "xtx_optim")
     result

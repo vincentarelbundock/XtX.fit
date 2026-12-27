@@ -129,10 +129,83 @@ glm_xtx <- function(formula, family = stats::gaussian, data, weights, na.action,
     ## matrix (problem.R)
     P <- xf_problem(cl, parent.frame(), formula, data, contrasts, xf_dots(...), family = cf,
                     frame = environment(), optimize = !is.null(optimizer))
-    if (!is.null(optimizer)) return(xo_fit(P, family, start, optimizer))
+    if (!is.null(optimizer)) {
+        est <- xo_fit(P, family, start, optimizer, keep_weights = model)
+        if (!model || !inherits(est, "xtx_reduced") || is.null(est$linear.predictors) ||
+            is.null(est$cov.unscaled)) return(est)
+        return(xf_reduced_glm(est, P, cl, family, cf, control, start, names(data)))
+    }
     est <- xf_glm_fit(P$x, P$cols, family, start, control, P$intercept)
     est$formula <- P$formula
     xf_fit(est, P, cl, model, "xtx_glm")
+}
+
+## A resident, unpenalized reducer fit already has the linear predictor.
+## Keep its row results and the plan for new data, releasing the design.
+xf_reduced_glm <- function(est, P, cl, family, cf, control, start, columns) {
+    cols <- P$cols
+    y <- cols$y
+    cols$n <- cols$n %||% rep(1, length(y))
+    cols$w <- cols$w %||% cols$n
+    ck <- xf_glm_checks(cols, cf, start)
+    eta <- est$linear.predictors
+    mu <- cf$linkinv(eta)
+    rank <- length(est$coefficients)
+    res <- list(fit = list(rank = rank), eta = eta, mu = mu, dev = est$deviance,
+                iter = est$iter, conv = est$converged,
+                boundary = !is.null(cf$boundary) && any(cf$boundary(mu)))
+    # For Bernoulli data the saturated log likelihood is zero. The null
+    # deviance only needs the two counts, even without an intercept.
+    if (cf$binomial && !cols$weighted && is.null(cols$off) && ck$nonint == 0) {
+        m <- if (P$intercept) ck$swy / ck$n else 0.5
+        null <- if (m == 0 || m == 1) 0 else sum(cf$dev(c(0, 1), m, c(ck$n - ck$swy, ck$swy)))
+        fin <- list(pearson = sum((y - mu)^2 / cf$variance(mu)), zero = FALSE,
+                    nulldev = null, ll = -est$value)
+    } else {
+        fin <- xf_glm_final(cols, cf, ck, eta, mu, est$deviance, P$intercept)
+    }
+    u <- list(np = rank, y = y, W = cols$w, off = cols$off, C = 0)
+    report <- xf_glm_result(res, u, res, cols, family, cf, ck, control, P$intercept, fin)
+    est[names(report)] <- report
+    est$estimated.dispersion <- !cf$fixed_disp
+    est$se <- sqrt(diag(est$cov.unscaled) * est$dispersion)
+    est$y <- y
+    est$n <- cols$n
+    est$prior.weights <- cols$w
+    est$weights <- est$weights %||% cols$w
+    est$offset <- cols$off
+    est$fitted.values <- mu
+    est$residuals <- (y - mu) / cf$mu_eta(eta, mu)
+    if (ck$nzero) est$residuals[cols$w == 0] <- 0
+    est$row.names <- rownames(P$x)
+    est$formula <- P$formula
+    # do.call() can embed the entire input in the matched call.
+    if (is.data.frame(cl$data) || inherits(cl$formula, "xtx_matrix")) cl <- NULL
+    fit <- xf_fit(est, P, cl, FALSE, c("xtx_glm", class(est)))
+    fit$data <- NULL
+    fit$frame_call <- NULL
+    fit$env <- NULL
+    xf_prediction_env(fit, columns)
+}
+
+## A formula created in a wrapper can retain the whole training data
+## through its environment. Keep local bindings used by transformations
+## and offsets. Column values will come from newdata.
+xf_prediction_env <- function(fit, columns) {
+    tt <- fit$spec$terms %||% fit$terms
+    if (is.null(tt)) return(fit)
+    env <- environment(tt)
+    top <- topenv(env)
+    if (identical(env, top)) return(fit)
+    vars <- attr(tt, "predvars") %||% attr(tt, "variables")
+    if (is.null(columns)) columns <- vapply(Filter(is.symbol, as.list(vars)[-1L]), as.character, "")
+    keys <- setdiff(c(all.names(vars), all.names(fit$offset_call)), columns)
+    local <- keys[vapply(keys, function(k) !identical(get0(k, env), get0(k, top)), TRUE)]
+    target <- if (length(local)) list2env(mget(local, env, inherits = TRUE), parent = top) else top
+    if (!is.null(fit$terms)) environment(fit$terms) <- environment(fit$formula) <- target
+    if (!is.null(fit$spec)) environment(fit$spec$terms) <- target
+    if (inherits(fit$call$formula, "formula")) environment(fit$call$formula) <- target
+    fit
 }
 
 ## The family, as glm() resolves it.
@@ -362,9 +435,9 @@ xf_irls_working <- function(u, s, cf) {
 ## loop on units `u`: the deviances, AIC and degrees of freedom, and the
 ## sums of the dispersion. `rows`: the linear predictor `eta` and the fitted
 ## means `mu` of the rows.
-xf_glm_result <- function(res, u, rows, cols, family, cf, ck, control, intercept) {
+xf_glm_result <- function(res, u, rows, cols, family, cf, ck, control, intercept,
+                          fin = xf_glm_final(cols, cf, ck, rows$eta, rows$mu, res$dev, intercept)) {
     rank <- res$fit$rank
-    fin <- xf_glm_final(cols, cf, ck, rows$eta, rows$mu, res$dev, intercept)
     if (!is.null(cols$off) && intercept && u$np > 0L) fin$nulldev <- xf_glm_null(u, cf, control, ck$n, res$mu)
     nobs <- ck$nz
     if (nobs < .Machine$integer.max) nobs <- as.integer(nobs)

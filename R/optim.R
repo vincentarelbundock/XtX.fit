@@ -343,9 +343,12 @@ xo_result <- function(b, iter, error, tol, reason = "iteration limit") {
 }
 
 ## Reuse formula processing, including offsets and binomial trial counts.
-xo_fit <- function(P, objective, start, optimizer) {
+xo_fit <- function(P, objective, start, optimizer, keep_weights = FALSE) {
     if (is.character(optimizer)) optimizer <- list(method = optimizer)
     xo_names(optimizer, c("method", "penalty", "control"), "optimizer")
+    if (keep_weights && identical(optimizer$method, "reduce"))
+        return(xo_reduce(P$x, P$cols$y, objective, P$cols$w, P$cols$off, start,
+                         optimizer$penalty, optimizer$control %||% list(), keep_weights = TRUE))
     optimize_xtx(P$x, P$cols$y, objective, method = optimizer$method %||% "auto",
                  weights = P$cols$w, offset = P$cols$off, start = start,
                  penalty = optimizer$penalty, control = optimizer$control %||% list())
