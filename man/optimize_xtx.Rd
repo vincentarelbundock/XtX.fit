@@ -91,7 +91,8 @@ Built-in objectives use native \code{\link[XtX:design_eval]{XtX::design_eval()}}
 numeric designs and index-coded factors. Other layouts and custom R
 objectives use whole-batch products. Set \code{options(xtx.threads = n)} to
 control native parallelism.
-Remote designs require arrow. Use numeric responses for remote or
+Remote batch reads use nanoarrow with duckdb 1.5.6 or newer when
+supported by XtX. Otherwise install arrow. Use numeric responses for remote or
 reader inputs and keep the data unchanged throughout fitting.
 The supported likelihoods are Gaussian identity, binomial logit and
 Poisson log. Smooth custom objectives with nonnegative curvature,

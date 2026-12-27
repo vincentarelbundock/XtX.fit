@@ -133,12 +133,21 @@ streamed <- optimize_xtx(src, "k", poisson(), method = "reduce")
 all.equal(coef(fit), coef(streamed))
 ```
 
-For DuckDB tables or Parquet paths, install arrow and use the same
-`optimizer = "reduce"` with the usual formula interface. Set `chunk_size`
-to control rows per batch. DuckDB can allocate a complete Arrow result
-before delivering the first batch. To bound memory on wide Parquet files,
-use a `design_matrix()` reader over individual row groups as in the
-[dbreg comparison](notes/benchmark-dbreg/README.md).
+With an XtX version supporting Arrow datasets, you can also use the
+arrow package directly. Supply a prototype with the column types and
+all factor levels needed across batches. Arrow may read ahead.
+
+```r
+src <- design_matrix(~ x, arrow::open_dataset("data.parquet"),
+                     prototype = data.frame(x = numeric(), y = numeric()))
+fit <- optimize_xtx(src, "y", method = "reduce")
+```
+
+For DuckDB tables or Parquet paths, use `optimizer = "reduce"` with the
+usual formula interface. For lower memory use during batch reads, install
+nanoarrow with duckdb 1.5.6 or newer. XtX uses this combination automatically
+when supported. Otherwise install arrow. The fallback can buffer the
+entire query result. `chunk_size` controls rows per batch, not peak memory.
 Use row-local transformations and an unchanged
 source across passes. Each pass fetches the predictors, response, weights
 and offset together. Batched fits keep no observation-length output.
