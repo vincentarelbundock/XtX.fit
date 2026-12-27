@@ -41,3 +41,33 @@ for (fam in list(binomial(), poisson(), gaussian())) {
 fit <- optimize_xtx(X, rep(1, n), "poisson", "newton", start = c(-10, numeric(ncol(X)-1)))
 expect_true(fit$converged)
 expect_equal(fit$linear.predictors, numeric(n), tolerance = 1e-6, check.attributes = FALSE)
+
+# Native first-order steps use the gradient and objective at the same
+# accepted point. Check that the ridge and lasso terms enter exactly once.
+w <- d$w
+w[seq(1L, n, 7L)] <- 0
+for (method in c("lbfgs", "fista")) {
+    alpha <- if (method == "fista") 0.4 else 0
+    scale <- c(0, rep(1, ncol(M) - 1L))
+    penalty <- list(lambda = 5, alpha = alpha)
+    for (kind in c("logistic", "poisson")) {
+        y <- if (kind == "logistic") rbinom(n, 1, .4) else rpois(n, 1)
+        K <- row_kernel(if (kind == "logistic") "logit" else kind, y, w)
+        for (A in list(X, M)) {
+            fit <- optimize_xtx(A, y, kind, method, weights = w, offset = d$off,
+                                penalty = penalty, control = list(tol = 1e-5))
+            expect_true(fit$converged)
+            b <- coef(fit)
+            eta <- drop(M %*% b) + d$off
+            z <- K(eta)
+            expect_equal(fit$linear.predictors, eta, check.attributes = FALSE)
+            expect_equal(fit$value, z$value + 5 * sum(scale * ((1-alpha)*b^2/2 + alpha*abs(b))))
+            g <- drop(crossprod(M, z$gradient)) + 5 * (1-alpha) * scale * b
+            shifted <- b - g
+            prox <- sign(shifted) * pmax(abs(shifted) - 5 * alpha * scale, 0)
+            expect_true(max(abs(prox - b)) <= 1.01e-5)
+        }
+    }
+    expect_error(optimize_xtx(X, rep(1, n), "poisson", method,
+                              start = c(1000, numeric(ncol(X)-1L))), "Invalid initial")
+}

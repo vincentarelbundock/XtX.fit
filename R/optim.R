@@ -30,13 +30,33 @@ xo_control <- function(control, p) {
 
 ## Build a small operator interface. Trial points can reuse the current
 ## predictor plus a scalar multiple of a single design product.
-xo_problem <- function(X, y, w, offset, obj, pen, ctl) {
+xo_problem <- function(X, y, w, offset, obj, pen, ctl, method) {
     n <- length(y)
     mult <- function(b) drop(X %*% b)
     trans <- function(r) drop(crossprod(X, r))
-    eta <- function(b) if (any(b != 0)) mult(b) + offset else offset
+    eta <- function(b) {
+        if (!any(b != 0)) return(offset %||% numeric(n))
+        if (is.null(offset)) mult(b) else mult(b) + offset
+    }
     native <- !is.null(obj$kind)
     kernel <- if (native) xo_kernel(obj$kind, y, w, ctl$delta)
+    if (!native && is.null(w)) w <- rep(1, n)
+    ## Direct Newton and first-order solvers only need coefficient-sized
+    ## summaries. Matrix-free solvers use the curvature in gram_operator().
+    products <- NULL
+    if (native && method %in% c("newton", "lbfgs", "fista")) {
+        plan <- XtX::design_prepare(X, cells = ctl$cells)
+        products <- function(beta, hessian = FALSE) {
+            if (any(!is.finite(beta))) return(NULL)
+            keys <- c("value", "gradient", if (hessian) "hessian")
+            z <- tryCatch(XtX::design_products(plan, beta, kernel, offset = offset, outputs = keys),
+                          xtx_invalid_trial = function(e) NULL)
+            if (is.null(z)) return(NULL)
+            z$value <- z$value + sum(pen$ridge * beta^2) / 2
+            z$gradient <- z$gradient + pen$ridge * beta
+            if (is.finite(z$value) && all(is.finite(z$gradient)) && all(is.finite(z$hessian))) z
+        }
+    }
     ## The accepted line-search point is ordinarily the next iterate.
     ## Cache only this last state, never a history of n-vectors.
     last <- state <- NULL
@@ -71,9 +91,19 @@ xo_problem <- function(X, y, w, offset, obj, pen, ctl) {
         if (any(!is.finite(h) | h < 0)) stop("Curvature must be finite and nonnegative.")
         h
     }
-    list(X = X, y = y, w = w, offset = offset, pen = pen, ctl = ctl, native = native, mult = mult,
+    list(X = X, y = y, w = w, pen = pen, ctl = ctl, native = native, mult = mult,
          trans = trans, eta = eta, loss = loss, score = score, grad = grad, curvature = curvature,
-         kernel = kernel)
+         products = products)
+}
+
+## Build the first set of products inside the solver so its initial
+## Hessian can be released as soon as a new step replaces it.
+xo_initial <- function(P, b, hessian = FALSE) {
+    if (is.null(P$products)) return(NULL)
+    state <- P$products(b, hessian = hessian)
+    if (is.null(state) || !is.finite(state$value + P$pen$value(b)))
+        stop("Invalid initial point. Supply a feasible start.")
+    state
 }
 
 #' Optimize an observation-wise loss on a structured design
@@ -226,13 +256,14 @@ optimize_xtx <- function(X, y, objective = "least_squares", method = "auto",
     if (!n || !p || !XtX::design_finite(X)) stop("X must be finite and nonempty.")
     ctl <- xo_control(control, p)
     pen <- xo_penalty(penalty, X)
-    w <- weights %||% rep(1, n)
-    offset <- offset %||% numeric(n)
+    w <- weights
     b <- start %||% numeric(p)
-    xo_vector(w, n, "weights")
-    xo_vector(offset, n, "offset")
+    if (!is.null(w)) {
+        xo_vector(w, n, "weights")
+        if (any(w < 0) || !any(w > 0)) stop("Use nonnegative weights with a positive sum.")
+    }
+    if (!is.null(offset)) xo_vector(offset, n, "offset")
     xo_vector(b, p, "start")
-    if (any(w < 0) || !any(w > 0)) stop("Use nonnegative weights with a positive sum.")
     if (is.function(objective)) objective <- objective()
     family <- inherits(objective, "family")
     if ((family && objective$family %in% c("binomial", "quasibinomial")) ||
@@ -242,7 +273,7 @@ optimize_xtx <- function(X, y, objective = "least_squares", method = "auto",
             if (!is.numeric(y) || nrow(y) != n || ncol(y) != 2L || any(!is.finite(y) | y < 0))
                 stop("Use two columns of nonnegative binomial counts.")
             trials <- rowSums(y)
-            w <- w * trials
+            w <- if (is.null(w)) trials else w * trials
             y <- ifelse(trials == 0, 0, y[, 1L] / trials)
             if (!any(w > 0)) stop("No positive-weight trials.")
         }
@@ -256,9 +287,13 @@ optimize_xtx <- function(X, y, objective = "least_squares", method = "auto",
             stop("Poisson responses must be nonnegative.")
         if (objective$family %in% c("Gamma", "inverse.gaussian") && any(y <= 0))
             stop("This family requires positive responses.")
-        if (is.null(start) && any(colnames(X) == "(Intercept)") &&
-            (!objective$valideta(offset) || !objective$validmu(objective$linkinv(offset)))) {
-            b[colnames(X) == "(Intercept)"] <- objective$linkfun(weighted.mean(y, w)) - weighted.mean(offset, w)
+        if (is.null(start) && any(colnames(X) == "(Intercept)")) {
+            e0 <- offset %||% 0
+            if (!objective$valideta(e0) || !objective$validmu(objective$linkinv(e0))) {
+                avg <- function(v) if (is.null(w)) mean(v) else weighted.mean(v, w)
+                b[colnames(X) == "(Intercept)"] <- objective$linkfun(avg(y)) -
+                    (if (is.null(offset)) 0 else avg(offset))
+            }
         }
     }
     obj <- xo_objective(objective, y, ctl$delta, ctl$tau)
@@ -282,8 +317,8 @@ optimize_xtx <- function(X, y, objective = "least_squares", method = "auto",
     if (method == "pcg" && !quadratic) stop("PCG requires least squares.")
     if (method %in% c("newton", "newton_cg") && !has_curvature)
         stop("This method requires a hessian function.")
-    P <- xo_problem(X, y, w, offset, obj, pen, ctl)
-    if (!(method == "newton" && P$native) && !is.finite(P$loss(b, P$eta(b)) + pen$value(b)))
+    P <- xo_problem(X, y, w, offset, obj, pen, ctl, method)
+    if (is.null(P$products) && !is.finite(P$loss(b, P$eta(b)) + pen$value(b)))
         stop("Invalid initial point. Supply a feasible start.")
     result <- switch(method,
         lbfgs = xo_lbfgs(P, b),

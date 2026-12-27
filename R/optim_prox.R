@@ -4,24 +4,44 @@ xo_fista <- function(P, b) {
     prox <- P$pen$prox
     t <- L <- 1
     z <- b
+    state <- xo_initial(P, b)
     for (i in 0:ctl$maxit) {
-        e <- P$eta(b)
-        err <- max(abs(b - prox(b - P$grad(b, e), 1)))
+        if (is.null(state)) {
+            e <- P$eta(b)
+            grad <- P$grad(b, e)
+        } else grad <- state$gradient
+        err <- max(abs(b - prox(b - grad, 1)))
         if (err <= ctl$tol || i == ctl$maxit) break
-        ez <- P$eta(z)
-        base <- P$loss(z, ez)
-        if (!is.finite(base)) {
-            z <- b
-            ez <- e
-            base <- P$loss(b, e)
-            t <- 1
+        if (is.null(state)) {
+            ez <- P$eta(z)
+            base <- P$loss(z, ez)
+            if (!is.finite(base)) {
+                z <- b
+                ez <- e
+                base <- P$loss(b, e)
+                t <- 1
+            }
+            g <- P$grad(z, ez)
+        } else {
+            at_z <- if (identical(z, b)) state else P$products(z)
+            if (is.null(at_z)) {
+                z <- b
+                at_z <- state
+                t <- 1
+            }
+            base <- at_z$value
+            g <- at_z$gradient
         }
-        g <- P$grad(z, ez)
         L <- L * 0.8
         repeat {
             trial <- prox(z - g / L, 1 / L)
             d <- trial - z
-            val <- P$loss(trial, P$eta(trial))
+            if (is.null(state)) {
+                val <- P$loss(trial, P$eta(trial))
+            } else {
+                candidate <- P$products(trial)
+                val <- if (is.null(candidate)) Inf else candidate$value
+            }
             slack <- 8 * .Machine$double.eps * max(1, abs(base))
             if (is.finite(val) && val <= base + sum(g * d) + L * sum(d^2) / 2 + slack) break
             L <- 2 * L
@@ -32,8 +52,11 @@ xo_fista <- function(P, b) {
         z <- if (next_t == 1) trial else trial + (t - 1) / next_t * (trial - b)
         t <- next_t
         b <- trial
+        if (!is.null(state)) state <- candidate
     }
-    xo_result(b, i, err, ctl$tol)
+    result <- xo_result(b, i, err, ctl$tol)
+    if (!is.null(state)) result$value <- state$value + P$pen$value(b)
+    result
 }
 
 ## Primal-dual hybrid gradient for the exact pinball loss. Its conjugate

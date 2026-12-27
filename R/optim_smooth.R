@@ -32,7 +32,7 @@ xo_pcg <- function(A, rhs, precondition, tol, maxit) {
     list(direction = d, iter = i)
 }
 
-## Armijo search. Direct native Newton carries coefficient-space summaries.
+## Armijo search. Native Newton and L-BFGS carry coefficient-space summaries.
 ## Other methods reuse one forward product over the line search.
 xo_search <- function(P, b, e, d, slope, products = NULL, current = NULL) {
     if (!is.finite(slope) || slope >= 0) return(NULL)
@@ -84,21 +84,10 @@ xo_newton <- function(P, b, method, auto, quadratic) {
     plan <- NULL
     inner <- 0L
     fixed <- NULL
-    products <- state <- e <- NULL
-    if (method == "newton" && P$native) {
-        plan <- XtX::design_prepare(P$X, cells = ctl$cells)
-        products <- function(beta) {
-            if (any(!is.finite(beta))) return(NULL)
-            keys <- c("value", "gradient", if (is.null(fixed)) "hessian")
-            z <- tryCatch(XtX::design_products(plan, beta, P$kernel, offset = P$offset, outputs = keys),
-                          xtx_invalid_trial = function(e) NULL)
-            if (is.null(z)) return(NULL)
-            z$value <- z$value + sum(ridge * beta^2) / 2
-            z$gradient <- z$gradient + ridge * beta
-            if (is.finite(z$value) && all(is.finite(z$gradient)) && all(is.finite(z$hessian))) z
-        }
-        state <- products(b)
-        if (is.null(state)) stop("Invalid initial point. Supply a feasible start.")
+    e <- products <- NULL
+    state <- xo_initial(P, b, hessian = TRUE)
+    if (!is.null(P$products)) {
+        products <- function(beta) P$products(beta, hessian = !quadratic)
         if (quadratic) fixed <- state$hessian
     } else e <- P$eta(b)
     reason <- "iteration limit"
@@ -171,8 +160,10 @@ xo_newton <- function(P, b, method, auto, quadratic) {
 xo_lbfgs <- function(P, b) {
     ctl <- P$ctl
     history <- list()
-    e <- P$eta(b)
-    g <- P$grad(b, e)
+    state <- xo_initial(P, b)
+    e <- if (is.null(state)) P$eta(b)
+    g <- if (is.null(state)) P$grad(b, e) else state$gradient
+    reason <- "iteration limit"
     for (i in 0:ctl$maxit) {
         err <- max(abs(g))
         if (err <= ctl$tol || i == ctl$maxit) break
@@ -193,13 +184,19 @@ xo_lbfgs <- function(P, b) {
             pair <- history[[k]]
             q <- q + pair$s * (alpha[k] - sum(pair$y * q) / pair$sy)
         }
-        step <- xo_search(P, b, e, -q, -sum(g * q))
-        if (is.null(step)) return(xo_result(b, i, err, ctl$tol, "line search failed"))
+        step <- xo_search(P, b, e, -q, -sum(g * q), P$products, state)
+        if (is.null(step)) {
+            reason <- "line search failed"
+            break
+        }
         s <- step$b - b
         b <- step$b
-        e <- P$eta(b)
         old <- g
-        g <- P$grad(b, e)
+        state <- step$state
+        if (is.null(state)) {
+            e <- P$eta(b)
+            g <- P$grad(b, e)
+        } else g <- state$gradient
         y <- g - old
         sy <- sum(s * y)
         if (sy > 1e-12 * sqrt(sum(s^2) * sum(y^2))) {
@@ -207,5 +204,7 @@ xo_lbfgs <- function(P, b) {
             if (length(history) > 10L) history[[11L]] <- NULL
         }
     }
-    xo_result(b, i, err, ctl$tol)
+    result <- xo_result(b, i, err, ctl$tol, reason)
+    if (!is.null(state)) result$value <- state$value
+    result
 }
