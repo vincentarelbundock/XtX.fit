@@ -7,7 +7,7 @@
 # _R_CHECK_LIMIT_CORES_ is set (CRAN), else min(4, cores - 1). Each worker
 # gets an equal share of the threads (option xtx.threads), so the
 # workers do not oversubscribe the cores; files that set threads themselves
-# (design_threads()) restore the worker's value.
+# restore the worker's value.
 if (requireNamespace("tinytest", quietly = TRUE)) {
     ncpu <- suppressWarnings(as.integer(Sys.getenv("XTX_TEST_NCPU")))
     cores <- parallel::detectCores()

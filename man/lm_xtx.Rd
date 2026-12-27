@@ -16,7 +16,8 @@ lm_xtx(
   tol = 1e-07,
   model = TRUE,
   y = NULL,
-  ...
+  ...,
+  optimizer = NULL
 )
 
 \method{predict}{xtx_lm}(
@@ -55,6 +56,12 @@ one value per row.}
 \code{data}, or as \code{newdata} in \code{predict()}): \code{table}, \code{engine} and
 \code{chunk_size}, as in \code{\link[XtX:design_matrix]{XtX::design_matrix()}}. Otherwise not used.}
 
+\item{optimizer}{Optional method name or list of \code{method}, \code{penalty} and
+\code{control} arguments for \code{\link[=optimize_xtx]{optimize_xtx()}}. Use \code{optimizer = "reduce"} for
+Cholesky fitting in memory or over remote batches, with covariance
+for unpenalized likelihood fits. The optimizer uses its own
+tolerances and does not retain a model frame.}
+
 \item{object}{A fit of \code{lm_xtx()}.}
 
 \item{newdata}{A data frame of new observations, or remote data (a DuckDB
@@ -71,7 +78,8 @@ estimable are \code{NA}, with a warning.}
 \item{level}{Confidence level of the intervals.}
 }
 \value{
-An object of class \code{c("xtx_lm", "xtx_fit")}: a list with, among
+With \code{optimizer}, the result of \code{\link[=optimize_xtx]{optimize_xtx()}}. Otherwise,
+an object of class \code{c("xtx_lm", "xtx_fit")}: a list with, among
 others, \code{coefficients}, \code{sigma}, \code{df.residual}, \code{nobs}, \code{rank},
 \code{cov.unscaled} (the inverse of \verb{X'WX} on the columns kept, \code{NA} for
 aliased columns), \code{rss}, \code{spec} (the design specification), \code{call} and

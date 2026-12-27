@@ -77,10 +77,16 @@
 #'   [stats::lm.fit()].
 #' @param model Keep the design matrix, response, weights and offset, for
 #'   [residuals()], [fitted()] and `predict()` without `newdata`.
+#' @param optimizer Optional method name or list of `method`, `penalty` and
+#'   `control` arguments for [optimize_xtx()]. Use `optimizer = "reduce"` for
+#'   Cholesky fitting in memory or over remote batches, with covariance
+#'   for unpenalized likelihood fits. The optimizer uses its own
+#'   tolerances and does not retain a model frame.
 #' @param ... For remote data (a DuckDB connection or Parquet paths as
 #'   `data`, or as `newdata` in `predict()`): `table`, `engine` and
 #'   `chunk_size`, as in [XtX::design_matrix()]. Otherwise not used.
-#' @return An object of class `c("xtx_lm", "xtx_fit")`: a list with, among
+#' @return With `optimizer`, the result of [optimize_xtx()]. Otherwise,
+#' an object of class `c("xtx_lm", "xtx_fit")`: a list with, among
 #'   others, `coefficients`, `sigma`, `df.residual`, `nobs`, `rank`,
 #'   `cov.unscaled` (the inverse of `X'WX` on the columns kept, `NA` for
 #'   aliased columns), `rss`, `spec` (the design specification), `call` and
@@ -101,7 +107,7 @@
 #' all.equal(coef(fit), coef(lm(y ~ x * f, d)))
 #' @export
 lm_xtx <- function(formula, data, subset, weights, na.action, offset,
-                   contrasts = NULL, tol = 1e-7, model = TRUE, y = NULL, ...) {
+                   contrasts = NULL, tol = 1e-7, model = TRUE, y = NULL, ..., optimizer = NULL) {
     ## argument checks (checks.R)
     design <- xf_is_design(formula)
     xf_check_call(design, c(data = !missing(data), subset = !missing(subset), na.action = !missing(na.action),
@@ -114,6 +120,7 @@ lm_xtx <- function(formula, data, subset, weights, na.action, offset,
     ## matrix (problem.R)
     P <- xf_problem(cl, parent.frame(), formula, data, contrasts, xf_dots(...), frame = environment())
     cols <- P$cols
+    if (!is.null(optimizer)) return(xo_fit(P, "least_squares", NULL, optimizer))
     xf_fit(xf_lm(P$x, cols$y, cols$w, cols$off, tol, intercept = P$intercept), P, cl, model, "xtx_lm")
 }
 

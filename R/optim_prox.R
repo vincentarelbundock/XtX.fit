@@ -1,0 +1,66 @@
+## Accelerated proximal gradient with backtracking and adaptive restart.
+xo_fista <- function(P, b) {
+    ctl <- P$ctl
+    prox <- P$pen$prox
+    t <- L <- 1
+    z <- b
+    for (i in 0:ctl$maxit) {
+        e <- P$eta(b)
+        err <- max(abs(b - prox(b - P$grad(b, e), 1)))
+        if (err <= ctl$tol || i == ctl$maxit) break
+        ez <- P$eta(z)
+        base <- P$loss(z, ez)
+        if (!is.finite(base)) {
+            z <- b
+            ez <- e
+            base <- P$loss(b, e)
+            t <- 1
+        }
+        g <- P$grad(z, ez)
+        L <- L * 0.8
+        repeat {
+            trial <- prox(z - g / L, 1 / L)
+            d <- trial - z
+            val <- P$loss(trial, P$eta(trial))
+            slack <- 8 * .Machine$double.eps * max(1, abs(base))
+            if (is.finite(val) && val <= base + sum(g * d) + L * sum(d^2) / 2 + slack) break
+            L <- 2 * L
+            if (!is.finite(L)) return(xo_result(b, i, err, ctl$tol, "line search failed"))
+        }
+        next_t <- (1 + sqrt(1 + 4 * t^2)) / 2
+        if (sum((z - trial) * (trial - b)) > 0) next_t <- 1
+        z <- if (next_t == 1) trial else trial + (t - 1) / next_t * (trial - b)
+        t <- next_t
+        b <- trial
+    }
+    xo_result(b, i, err, ctl$tol)
+}
+
+## Primal-dual hybrid gradient for the exact pinball loss. Its conjugate
+## is an indicator of a box. The Frobenius norm bounds the spectral norm,
+## giving safe step sizes without a dense matrix or power iteration.
+xo_pdhg <- function(P, b) {
+    ctl <- P$ctl
+    lo <- -ctl$tau * P$w
+    hi <- (1 - ctl$tau) * P$w
+    project <- function(x) pmax(lo, pmin(hi, x))
+    u <- numeric(length(lo))
+    step <- 0.99 / max(1, sqrt(sum(XtX::gram_diagonal(P$X))))
+    ridge <- P$pen$ridge
+    primal <- step / (1 + step * max(ridge))
+    prox <- P$pen$prox
+    r <- extrapolated <- P$eta(b) - P$y
+    dual_gradient <- numeric(length(b))
+    for (i in 0:ctl$maxit) {
+        g <- dual_gradient + ridge * b
+        err <- max(abs(b - prox(b - g, 1)), abs(u - project(u + r)))
+        if (err <= ctl$tol || i == ctl$maxit) break
+        u <- project(u + step * extrapolated)
+        dual_gradient <- P$trans(u)
+        b <- prox(b - primal * (dual_gradient + ridge * b), primal)
+        old <- r
+        r <- P$eta(b) - P$y
+        extrapolated <- 2 * r - old
+    }
+    xo_result(b, i, err, ctl$tol)
+}

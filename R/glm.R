@@ -85,9 +85,15 @@
 #' @param y With a design matrix as first argument, the response: a numeric
 #'   vector, a factor, or a two-column matrix of successes and failures (as
 #'   in [glm.fit()]).
+#' @param optimizer Optional method name or list of `method`, `penalty` and
+#'   `control` arguments for [optimize_xtx()]. Use `optimizer = "reduce"` for
+#'   Cholesky fitting in memory or over remote batches, with covariance
+#'   for unpenalized likelihood fits. The optimizer uses its own
+#'   tolerances and does not retain a model frame.
 #' @param ... For remote data: `table`, `engine` and `chunk_size`, as in
 #'   [XtX::design_matrix()]. Otherwise not used.
-#' @return An object of class `c("xtx_glm", "xtx_fit")`: a list with, among
+#' @return With `optimizer`, the result of [optimize_xtx()]. Otherwise,
+#' an object of class `c("xtx_glm", "xtx_fit")`: a list with, among
 #'   others, `coefficients`, `deviance`, `null.deviance`, `aic`, `iter`,
 #'   `converged`, `boundary`, `df.residual`, `df.null`, `nobs`, `rank`,
 #'   `cov.unscaled`, `family`, `spec`, `call` and `terms`.
@@ -104,10 +110,12 @@
 #' @export
 glm_xtx <- function(formula, family = stats::gaussian, data, weights, na.action,
                     start = NULL, offset, control = list(),
-                    contrasts = NULL, model = TRUE, y = NULL, ...) {
+                    contrasts = NULL, model = TRUE, y = NULL, ..., optimizer = NULL) {
     family <- xf_glm_family(family, parent.frame())
     ## (the supported families: an error otherwise)
     cf <- xf_column_family(family)
+    if (!is.null(optimizer) && length(control))
+        stop("With optimizer, pass control inside the optimizer list.")
     control <- do.call(stats::glm.control, as.list(control))
     cl <- match.call()
     ## argument checks (checks.R)
@@ -120,6 +128,7 @@ glm_xtx <- function(formula, family = stats::gaussian, data, weights, na.action,
     ## the design and the columns of a data frame, remote data or a design
     ## matrix (problem.R)
     P <- xf_problem(cl, parent.frame(), formula, data, contrasts, xf_dots(...), family = cf, frame = environment())
+    if (!is.null(optimizer)) return(xo_fit(P, family, start, optimizer))
     est <- xf_glm_fit(P$x, P$cols, family, start, control, P$intercept)
     est$formula <- P$formula
     xf_fit(est, P, cl, model, "xtx_glm")
@@ -229,8 +238,8 @@ xf_glm_units <- function(x, y, W, off, tol, C = 0, n = W, cbind = FALSE) {
 ## lin(theta), the linear predictor at parameters theta, without the
 ## offset, and wls(w2, z), the weighted least squares fit of the working
 ## responses z with working weights w2: list(theta (the parameters, zero
-## where aliased), rank, aliased, ...). `table`: remotely, keep the working
-## columns in a table (for steps that read them many times).
+## where aliased), rank, aliased, ...). Remotely, store() names intermediate
+## expressions in SQL projections.
 ## `cf`: the family on columns. `nobs`: the number of rows. `start`:
 ## starting parameters, or NULL; `eta`: a starting linear predictor, or
 ## NULL (then that of `start`, or of the family's starting means).
@@ -339,7 +348,7 @@ xf_irls_working <- function(u, s, cf) {
     if (!isTRUE(n[4L] > 0)) return(NULL)
     w2 <- r[[1L]]
     z <- r[[2L]]
-    ## (remotely stored together: separately stored columns do not combine)
+    ## Name both working columns in the same remote projection.
     if (!is.null(u$store) && xf_is_column(w2) && xf_is_column(z)) {
         wz <- u$store(cbind(w2, z))
         w2 <- wz[, 1L]

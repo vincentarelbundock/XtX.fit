@@ -54,7 +54,10 @@
 #' * Results with one value per row are remote columns (see *Results*).
 #'
 #' @section Memory:
-#' A remote fit keeps the rows in the database. On Linux, the allocator of
+#' A remote fit keeps the rows in the database. GLM iterations use
+#' lazy SQL projections for the working columns, so successive queries
+#' reread the source without keeping a temporary table per iteration.
+#' On Linux, the allocator of
 #' glibc keeps memory that DuckDB has freed (several hundred MB after one
 #' scan of a large Parquet file). Setting
 #' `options(xtx.malloc_mmap_threshold = 131072)` before the fit (or the

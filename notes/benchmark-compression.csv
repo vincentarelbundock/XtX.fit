@@ -1,0 +1,3 @@
+"n","repeated","patterns","full_passes","adaptive_passes","full_ms","adaptive_ms","probe_ms"
+200000,TRUE,400,5,1,114.061451,30.325779,30.065802
+200000,FALSE,NA,5,5,124.366372,146.985364,109.981728

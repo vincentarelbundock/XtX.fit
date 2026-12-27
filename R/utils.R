@@ -68,14 +68,12 @@ xf_qnorm <- function(x) if (xf_is_column(x)) xf_fn("qnorm", x) else stats::qnorm
 xf_dnorm <- function(x) if (xf_is_column(x)) xf_fn("dnorm", x) else stats::dnorm(x)
 xf_pcauchy <- function(x) if (xf_is_column(x)) xf_fn("pcauchy", x) else stats::pcauchy(x)
 
-## A remote column stored in a temporary table (with() of 'XtX', `compute =
-## TRUE`), so that the expressions built on it read its values instead of
-## repeating its SQL: the steps of a GLM nest the linear predictor in the
-## fitted means, the variance and the working columns, whose SQL would
-## otherwise grow with each use. Anything else is returned as it is.
+## Give each remote working expression a name in a lazy SQL projection.
+## Nesting it inline can multiply the SQL size. Materializing it in a
+## table would retain a copy of the source for every state and step.
 xf_store <- function(D, v) {
     if (!xf_is_column(v) || !inherits(D, "xtx_remote")) return(v)
-    eval(call("with", D, v, compute = TRUE))
+    eval(call("with", D, v, project = TRUE))
 }
 
 ## A column with the value `value` on every row of `like` (a column, or a
