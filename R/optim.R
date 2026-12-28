@@ -160,7 +160,7 @@ xo_initial <- function(P, b, hessian = FALSE) {
 #' @details
 #' The `"reduce"` method applies [XtX::design_reduce()] once per pass,
 #' using the whole design in memory or batches for replayable sources.
-#' Built-in objectives use native [XtX::design_eval()] tiles on supported
+#' Built-in objectives use native [XtX::design_products()] tiles on supported
 #' numeric designs and index-coded factors. Other layouts and custom R
 #' objectives use whole-batch products. Set `options(xtx.threads = n)` to
 #' control native parallelism.
@@ -183,7 +183,7 @@ xo_initial <- function(P, b, hessian = FALSE) {
 #' information at the reported coefficients with the same stopping rule.
 #'
 #' Gaussian identity on streams and remote designs uses weighted
-#' [XtX::augmented_gram()] moments and normally makes one source pass.
+#' [XtX::design_products()] moments and normally makes one source pass.
 #' For unscaled SQL designs with a database response and no weights or
 #' offset, the database computes the moments directly. Other designs
 #' use batches. A second pass with blocked QR protects nearly exact fits and poorly

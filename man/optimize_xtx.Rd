@@ -87,7 +87,7 @@ Direct Newton and the reducer form a full Gram matrix.
 \details{
 The \code{"reduce"} method applies \code{\link[XtX:design_reduce]{XtX::design_reduce()}} once per pass,
 using the whole design in memory or batches for replayable sources.
-Built-in objectives use native \code{\link[XtX:design_eval]{XtX::design_eval()}} tiles on supported
+Built-in objectives use native \code{\link[XtX:design_products]{XtX::design_products()}} tiles on supported
 numeric designs and index-coded factors. Other layouts and custom R
 objectives use whole-batch products. Set \code{options(xtx.threads = n)} to
 control native parallelism.
@@ -110,7 +110,7 @@ fits \code{\link[stats:vcov]{stats::vcov()}} uses the information before the las
 information at the reported coefficients with the same stopping rule.
 
 Gaussian identity on streams and remote designs uses weighted
-\code{\link[XtX:augmented_gram]{XtX::augmented_gram()}} moments and normally makes one source pass.
+\code{\link[XtX:design_products]{XtX::design_products()}} moments and normally makes one source pass.
 For unscaled SQL designs with a database response and no weights or
 offset, the database computes the moments directly. Other designs
 use batches. A second pass with blocked QR protects nearly exact fits and poorly

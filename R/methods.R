@@ -264,20 +264,9 @@ xf_rows <- function(object, newdata = NULL, na.action = stats::na.pass, dots = l
     } else if (uncertainty) {
         V <- object$cov.unscaled
         V[is.na(V)] <- 0
-        # Prediction with na.pass must retain incomplete rows. Prepared
-        # designs require finite entries, so use the ordinary products there.
-        z <- tryCatch(XtX::design_products(x, b, V = V, outputs = c("xb", "diag_xvxt")),
-                      error = function(e) {
-                          if (inherits(x, "xtx_remote") || (nrow(x) && XtX::design_finite(x))) stop(e)
-                          NULL
-                      })
-        if (is.null(z)) {
-            r$xb <- xf_mult(x, b)
-            r$variance <- quadratic_diagonal(x, V)
-        } else {
-            r$xb <- z$xb
-            r$variance <- z$diag_xvxt
-        }
+        z <- XtX::design_products(x, b, V = V, outputs = c("xb", "diag_xvxt"))
+        r$xb <- z$xb
+        r$variance <- z$diag_xvxt
     } else r$xb <- xf_mult(x, b)
     if (!is.null(newdata)) r$xb <- xf_estimable(object, x, r$xb)
     r$eta <- if (is.null(r$off)) r$xb else r$xb + r$off
@@ -364,7 +353,8 @@ xf_estimable <- function(object, x, eta, tol = 1e-06) {
     ## (a logical vector in memory, a logical column remotely, where both
     ## products bind together at the first use of the result)
     Xb <- x %*% B
-    nonest <- tol * sqrt(quadratic_diagonal(x, diag(1, p))) <= sqrt(rowSums(Xb * Xb))
+    norms <- XtX::design_products(x, V = diag(1, p), outputs = "diag_xvxt")$diag_xvxt
+    nonest <- tol * sqrt(norms) <= sqrt(rowSums(Xb * Xb))
     if (sum(nonest, na.rm = TRUE) > 0)
         warning("prediction from rank-deficient fit: NAs produced for non-estimable cases", call. = FALSE)
     xf_ifelse(nonest, NA_real_, eta)
