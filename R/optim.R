@@ -38,20 +38,16 @@ xo_problem <- function(X, y, w, offset, obj, pen, ctl, method) {
         if (!any(b != 0)) return(offset %||% numeric(n))
         if (is.null(offset)) mult(b) else mult(b) + offset
     }
-    native <- !is.null(obj$kind)
-    kernel <- if (native) xo_kernel(obj$kind, y, w, ctl$delta)
-    if (!native && is.null(w)) w <- rep(1, n)
+    builtin <- !is.null(obj$kind)
+    rows <- if (builtin) xo_rows(obj$kind, y, w, ctl$delta)
+    if (!builtin && is.null(w)) w <- rep(1, n)
     ## Direct Newton and first-order solvers only need coefficient-sized
     ## summaries. Matrix-free solvers use the curvature in gram_operator().
     products <- NULL
-    if (native && method %in% c("newton", "lbfgs", "fista")) {
-        plan <- XtX::design_prepare(X, cells = ctl$cells)
+    if (builtin && method %in% c("newton", "lbfgs", "fista")) {
         products <- function(beta, hessian = FALSE) {
             if (any(!is.finite(beta))) return(NULL)
-            keys <- c("value", "gradient", if (hessian) "hessian")
-            z <- tryCatch(XtX::design_products(plan, beta, kernel, offset = offset, outputs = keys),
-                          xtx_invalid_trial = function(e) NULL)
-            if (is.null(z)) return(NULL)
+            z <- xo_products(X, beta, rows, offset, hessian)
             z$value <- z$value + sum(pen$ridge * beta^2) / 2
             z$gradient <- z$gradient + pen$ridge * beta
             if (is.finite(z$value) && all(is.finite(z$gradient)) && all(is.finite(z$hessian))) z
@@ -62,7 +58,7 @@ xo_problem <- function(X, y, w, offset, obj, pen, ctl, method) {
     last <- state <- NULL
     at <- function(e) {
         if (!identical(e, last)) {
-            state <<- kernel(e)
+            state <<- rows(e)
             last <<- e
         }
         state
@@ -77,21 +73,21 @@ xo_problem <- function(X, y, w, offset, obj, pen, ctl, method) {
     }
     loss <- function(b, e) {
         if (any(!is.finite(e))) return(Inf)
-        value <- if (native) at(e)[[1L]] else sum(evaluate(obj$loss, e, "loss"))
+        value <- if (builtin) at(e)[[1L]] else sum(evaluate(obj$loss, e, "loss"))
         value + sum(pen$ridge * b^2) / 2
     }
     score <- function(e) {
-        r <- if (native) at(e)[[2L]] else evaluate(obj$gradient, e, "gradient")
+        r <- if (builtin) at(e)[[2L]] else evaluate(obj$gradient, e, "gradient")
         if (any(!is.finite(r))) stop("Non-finite gradient.")
         r
     }
     grad <- function(b, e) trans(score(e)) + pen$ridge * b
     curvature <- function(e) {
-        h <- if (native) at(e)[[3L]] else evaluate(obj$hessian, e, "hessian")
+        h <- if (builtin) at(e)[[3L]] else evaluate(obj$hessian, e, "hessian")
         if (any(!is.finite(h) | h < 0)) stop("Curvature must be finite and nonnegative.")
         h
     }
-    list(X = X, y = y, w = w, pen = pen, ctl = ctl, native = native, mult = mult,
+    list(X = X, y = y, w = w, pen = pen, ctl = ctl, builtin = builtin, mult = mult,
          trans = trans, eta = eta, loss = loss, score = score, grad = grad, curvature = curvature,
          products = products)
 }
@@ -160,7 +156,7 @@ xo_initial <- function(P, b, hessian = FALSE) {
 #' @details
 #' The `"reduce"` method applies [XtX::design_reduce()] once per pass,
 #' using the whole design in memory or batches for replayable sources.
-#' Built-in objectives use native [XtX::design_products()] tiles on supported
+#' Built-in objectives use [XtX::design_fuse()] on supported
 #' numeric designs and index-coded factors. Other layouts and custom R
 #' objectives use whole-batch products. Set `options(xtx.threads = n)` to
 #' control native parallelism.
@@ -183,7 +179,7 @@ xo_initial <- function(P, b, hessian = FALSE) {
 #' information at the reported coefficients with the same stopping rule.
 #'
 #' Gaussian identity on streams and remote designs uses weighted
-#' [XtX::design_products()] moments and normally makes one source pass.
+#' [XtX::design_fuse()] moments and normally makes one source pass.
 #' For unscaled SQL designs with a database response and no weights or
 #' offset, the database computes the moments directly. Other designs
 #' use batches. A second pass with blocked QR protects nearly exact fits and poorly
@@ -274,6 +270,7 @@ optimize_xtx <- function(X, y, objective = "least_squares", method = "auto",
                 stop("Use two columns of nonnegative binomial counts.")
             trials <- rowSums(y)
             w <- if (is.null(w)) trials else w * trials
+            if (any(!is.finite(w))) stop("Supply finite trial weights.")
             y <- ifelse(trials == 0, 0, y[, 1L] / trials)
             if (!any(w > 0)) stop("No positive-weight trials.")
         }

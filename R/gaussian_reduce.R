@@ -16,9 +16,13 @@ xo_gaussian_quadratic <- function(X, y, weights, offset, ridge, prepare) {
     }
     moments <- function(D, y, w, off) {
         a <- inputs(D, y, w, off)
-        keys <- if (is.null(a$w)) c("xtx", "xty", "yty") else c("xtwx", "xtwy", "ytwy")
-        m <- XtX::design_products(D, y = a$z, w = a$w, outputs = keys)
-        list(H = m[[1L]], rhs = as.vector(m[[2L]]), yy = as.numeric(m[[3L]]), totals = a$totals)
+        z <- a$z
+        XtX::design_fuse({
+            WD <- if (is.null(a$w)) D else a$w * D
+            wz <- if (is.null(a$w)) z else a$w * z
+            list(H = crossprod(D, WD), rhs = crossprod(WD, z),
+                 yy = sum(z * wz), totals = a$totals)
+        })
     }
     ## DuckDB can materialize a complete Arrow result before returning
     ## the first batch. Keep unweighted SQL moments in the database.
@@ -27,7 +31,10 @@ xo_gaussian_quadratic <- function(X, y, weights, offset, ridge, prepare) {
         is.null(X$scale) && is.null(X$evaluated) && is.null(weights) && is.null(offset) &&
         (inherits(y, "xtx_column") || is.character(y) || inherits(y, "SQL"))
     if (sql) {
-        z <- XtX::design_products(X, y = y, outputs = c("xtx", "xty", "yty"))
+        response <- if (xf_is_column(y)) y else xf_remote_eval(X, y, environment(), sql_only = TRUE)
+        z <- XtX::design_fuse({
+            list(xtx = crossprod(X), xty = crossprod(X, response), yty = sum(response^2))
+        })
         if (length(z$xty) != p || length(z$yty) != 1L) stop("Supply one response per row.")
         if (!is.finite(z$yty) || any(!is.finite(z$xty)) || any(!is.finite(z$xtx)))
             stop("Non-finite Gaussian moments. Check the response and design.")
@@ -35,6 +42,7 @@ xo_gaussian_quadratic <- function(X, y, weights, offset, ridge, prepare) {
                   totals = c(n = nrow(X), positive = nrow(X)))
     } else {
         m <- XtX::design_reduce(X, moments, y = y, w = weights, off = offset)
+        m$rhs <- as.vector(m$rhs)
     }
     if (!m$totals[["positive"]]) stop("No positive-weight rows.")
     H <- m$H

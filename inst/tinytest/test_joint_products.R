@@ -42,7 +42,7 @@ fit <- optimize_xtx(X, rep(1, n), "poisson", "newton", start = c(-10, numeric(nc
 expect_true(fit$converged)
 expect_equal(fit$linear.predictors, numeric(n), tolerance = 1e-6, check.attributes = FALSE)
 
-# Native first-order steps use the gradient and objective at the same
+# First-order steps use the gradient and objective at the same
 # accepted point. Check that the ridge and lasso terms enter exactly once.
 w <- d$w
 w[seq(1L, n, 7L)] <- 0
@@ -52,14 +52,15 @@ for (method in c("lbfgs", "fista")) {
     penalty <- list(lambda = 5, alpha = alpha)
     for (kind in c("logistic", "poisson")) {
         y <- if (kind == "logistic") rbinom(n, 1, .4) else rpois(n, 1)
-        K <- row_kernel(if (kind == "logistic") "logit" else kind, y, w)
         for (A in list(X, M)) {
             fit <- optimize_xtx(A, y, kind, method, weights = w, offset = d$off,
                                 penalty = penalty, control = list(tol = 1e-5))
             expect_true(fit$converged)
             b <- coef(fit)
             eta <- drop(M %*% b) + d$off
-            z <- K(eta)
+            mu <- if (kind == "logistic") plogis(eta) else exp(eta)
+            a <- if (kind == "logistic") log1p(exp(eta)) else mu
+            z <- list(value = sum(w * (a - y * eta)), gradient = w * (mu - y))
             expect_equal(fit$linear.predictors, eta, check.attributes = FALSE)
             expect_equal(fit$value, z$value + 5 * sum(scale * ((1-alpha)*b^2/2 + alpha*abs(b))))
             g <- drop(crossprod(M, z$gradient)) + 5 * (1-alpha) * scale * b
@@ -71,3 +72,22 @@ for (method in c("lbfgs", "fista")) {
     expect_error(optimize_xtx(X, rep(1, n), "poisson", method,
                               start = c(1000, numeric(ncol(X)-1L))), "Invalid initial")
 }
+
+# The tail probability survives rounding of plogis(40) to one. Keep
+# fractional responses, zero weights and the exact Huber cutoff covered.
+rows <- xtx.fit:::xo_rows(2L, c(0, 1, .75, 0), c(1, 1, 2, 0), 1)
+e <- c(-40, 40, 0, 1000)
+s <- rows(e)
+expect_true(s$gradient[1] > 0 && s$gradient[2] < 0)
+expect_true(all(s$hessian[1:2] > 0))
+expect_equal(s$gradient[3:4], c(-.5, 0))
+expect_equal(s$hessian[3:4], c(.5, 0))
+X <- design_matrix(~ x, data.frame(x = e))
+for (second in c(FALSE, TRUE)) {
+    a <- xtx.fit:::xo_products(X, c(0, 1), rows, NULL, second)
+    expect_equal(a$value, s$value)
+    expect_equal(a$gradient, as.vector(crossprod(X, s$gradient)))
+    if (second) expect_equal(a$hessian, crossprod(X, s$hessian * X)) else expect_null(a$hessian)
+}
+h <- xtx.fit:::xo_rows(4L, numeric(3), NULL, 1)(c(-1, 0, 1))
+expect_equal(h$hessian, c(0, 1, 0))

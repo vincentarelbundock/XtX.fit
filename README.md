@@ -8,8 +8,8 @@ fits data frames, `XtX` design matrices and remote data (DuckDB tables,
 Parquet files).
 
 The package also exports `optimize_xtx()` for coefficient estimation with
-custom losses and penalties. It uses XtX's public design and row
-kernel APIs. Install XtX 0.0.1.6 or later
+custom losses and penalties. It uses XtX's public design and matrix
+operations. Install XtX 0.0.1.8 or later
 before building xtx.fit.
 
 ## Installation
@@ -21,7 +21,7 @@ R CMD INSTALL ../XtX/r
 R CMD INSTALL .
 ```
 
-Once both repositories contain the updated packages, you can install from GitHub.
+You can also install both packages from GitHub.
 
 ```r
 remotes::install_github("vincentarelbundock/XtX/r")
@@ -68,7 +68,7 @@ For structured designs, automatic selection uses preconditioned conjugate
 gradients for least squares and Newton-CG for logistic and Poisson
 regression. For a dense numeric matrix with at least as many rows as
 columns, it compares the estimated work of a direct solve with the work
-allowed by the CG iteration limit. The optimizer reuses an XtX execution plan across iterations and
+allowed by the CG iteration limit. The optimizer reuses the design across iterations and
 builds a weighted Gram operator for each inner solve. For treatment-coded
 factors, XtX groups rows by observed level combinations. Each group
 uses the same calculation for intercepts, multiple slopes, numeric
@@ -202,34 +202,23 @@ slopes uses per-group sums. Each native worker has its own accumulator.
 Use `options(xtx.threads = 2L)` to request two workers. A single-threaded
 BLAS avoids competing thread pools.
 
-Bind a native Gaussian, logit, Poisson or Huber kernel once. You can use it
-on a predictor vector or pass it to a prepared design.
+The built-in objectives use the same row formulas for ordinary vectors
+and for deferred products. For example, this block computes the Poisson
+loss and both derivatives at a trial coefficient vector.
 
 ```r
 D <- XtX::design_matrix(~ x * f, d)
-K <- XtX::row_kernel(poisson(), d$k)
-at_zero <- K(numeric(nrow(d)))
-state <- XtX::design_eval(XtX::design_prepare(D), numeric(ncol(D)), K,
-                          outputs = c("value", "gradient", "info"))
-```
-
-For custom row-wise calculations use `XtX::design_eval()` directly.
-The callback below computes a Poisson loss and the requested derivatives.
-The returned `gradient` and `info` are in coefficient space.
-
-```r
-D <- XtX::design_matrix(~ x * f, d)
-loss <- function(eta, rows, order) {
+b <- numeric(ncol(D))
+state <- XtX::design_fuse({
+    eta <- D %*% b
     mu <- exp(eta)
-    y <- d$k[rows]
-    list(value = sum(mu - y * eta),
-         gradient = if (order >= 1L) mu - y,
-         hessian = if (order == 2L) mu)
-}
-XtX::design_eval(D, numeric(ncol(D)), loss)
+    list(value = sum(mu - d$k * eta),
+         gradient = crossprod(D, mu - d$k),
+         hessian = crossprod(D, mu * D))
+})
 ```
 
-R callbacks run serially. Custom `optimize_xtx()` objectives still see a
+Custom `optimize_xtx()` objectives still see a
 whole batch. In the reducer, set `constant_hessian = TRUE` in the objective
 list only if the second derivatives are independent of the predictor.
 
@@ -247,24 +236,27 @@ example above, compute the gradient, diagonal of the information matrix,
 per-row curvature and grouped scores without allocating the full Gram.
 
 ```r
-plan <- XtX::design_prepare(D)
 b <- numeric(ncol(D))
-s <- XtX::design_eval(plan, b, loss, by = d$f,
-    outputs = c("gradient", "diagonal", "curvature", "scores"))
-A <- XtX::gram_operator(plan, s$curvature, ridge = 0.1)
-direction <- A$precondition(-s$gradient)
+g <- XtX::design_groups(D, d$f)
+s <- XtX::design_fuse({
+    mu <- exp(D %*% b)
+    error <- mu - d$k
+    list(gradient = crossprod(D, error), diagonal = XtX::gram_diagonal(D, weights = mu),
+         curvature = mu, scores = crossprod(g, error * D))
+})
+A <- XtX::gram_operator(D, as.vector(s$curvature), ridge = 0.1)
+direction <- A$precondition(-drop(s$gradient))
 A$mult(direction)
 ```
 
-If the row quantities already exist, skip the callback. The first
-right hand side supplies the score multiplier. Weights apply to the
-Gram diagonal and leave both transpose products unchanged.
+Weights apply to the Gram diagonal and leave both transpose products unchanged.
 
 ```r
-XtX::design_eval(plan, rhs = cbind(1 - d$k, d$y), weights = s$curvature,
-                     outputs = c("transpose", "diagonal", "scores"), by = d$f)
+XtX::design_fuse({
+    list(transpose = crossprod(D, cbind(1 - d$k, d$y)),
+         diagonal = XtX::gram_diagonal(D, weights = s$curvature))
+})
 ```
 
-Plans retain the original rows. Prepare a new plan for different rows
-and a new operator when weights change. See the
+Build a new operator when weights change. See the historical
 [execution plan benchmarks](notes/benchmark-plans.md) for timings and limits.

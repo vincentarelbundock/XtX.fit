@@ -264,9 +264,8 @@ xf_rows <- function(object, newdata = NULL, na.action = stats::na.pass, dots = l
     } else if (uncertainty) {
         V <- object$cov.unscaled
         V[is.na(V)] <- 0
-        z <- XtX::design_products(x, b, V = V, outputs = c("xb", "diag_xvxt"))
-        r$xb <- z$xb
-        r$variance <- z$diag_xvxt
+        r$xb <- xf_mult(x, b)
+        r$variance <- XtX::quadratic_diagonal(x, V)
     } else r$xb <- xf_mult(x, b)
     if (!is.null(newdata)) r$xb <- xf_estimable(object, x, r$xb)
     r$eta <- if (is.null(r$off)) r$xb else r$xb + r$off
@@ -353,7 +352,7 @@ xf_estimable <- function(object, x, eta, tol = 1e-06) {
     ## (a logical vector in memory, a logical column remotely, where both
     ## products bind together at the first use of the result)
     Xb <- x %*% B
-    norms <- XtX::design_products(x, V = diag(1, p), outputs = "diag_xvxt")$diag_xvxt
+    norms <- XtX::quadratic_diagonal(x, diag(1, p))
     nonest <- tol * sqrt(norms) <= sqrt(rowSums(Xb * Xb))
     if (sum(nonest, na.rm = TRUE) > 0)
         warning("prediction from rank-deficient fit: NAs produced for non-estimable cases", call. = FALSE)
@@ -466,6 +465,7 @@ predict.xtx_lm <- function(object, newdata = NULL, se.fit = FALSE,
 #'   estimable are `NA`, with a warning.
 #' @param type `"link"` (the linear predictor) or `"response"` (the fitted
 #'   means).
+#' @param se.fit Return standard errors on the prediction scale selected by `type`?
 #' @rdname glm_xtx
 #' @export
 predict.xtx_glm <- function(object, newdata = NULL, type = c("link", "response"),

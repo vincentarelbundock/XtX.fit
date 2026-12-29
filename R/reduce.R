@@ -32,17 +32,11 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control,
     ## batch, including the case of an empty binomial trial.
     prepare <- function(y, w, off, n) {
         # Only compression, custom callbacks and trial counts need explicit
-        # unit weights. Native row kernels accept NULL for unweighted data.
+        # unit weights. Other objectives can use implicit unit weights.
         if (is.null(w) && (compress || is.null(kind) || is.matrix(y))) w <- rep(1, n)
-        ## Native kernels validate the normalized values. Guard dimensions
-        ## before conversion and check trial weights before multiplying.
         if (!is.null(w)) {
-            if (is.null(kind) || (gaussian && batched) || (identical(kind, 2L) && is.matrix(y))) {
-                xo_vector(w, n, "weights")
-                if (any(w < 0)) stop("Use nonnegative weights.")
-            } else if (!is.numeric(w) || length(w) != n || !is.null(dim(w))) {
-                stop("Supply one numeric weight per row.")
-            }
+            xo_vector(w, n, "weights")
+            if (any(w < 0)) stop("Use nonnegative weights.")
             w <- as.double(w)
         }
         if (!is.null(off)) xo_vector(off, n, "offset")
@@ -56,13 +50,14 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control,
                     stop("Use two columns of nonnegative binomial counts.")
                 trials <- rowSums(y)
                 w <- w * trials
+                if (any(!is.finite(w))) stop("Supply finite trial weights.")
                 y <- ifelse(trials == 0, 0, y[, 1L] / trials)
             }
         }
         if (is.logical(y)) y <- as.numeric(y)
-        if (is.null(kind) || (gaussian && batched)) xo_vector(y, n, "y")
-        else if (!is.numeric(y) || length(y) != n || !is.null(dim(y)))
-            stop("Supply one numeric response per row.")
+        xo_vector(y, n, "y")
+        if (identical(kind, 2L) && any(y < 0 | y > 1)) stop("Logit responses must be in [0, 1].")
+        if (identical(kind, 3L) && any(y < 0)) stop("Poisson responses must be nonnegative.")
         list(y = as.double(y), w = w, off = off)
     }
     if (!batched) {
@@ -71,10 +66,9 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control,
         weights <- a$w
         offset <- a$off
     }
-    ## A resident or compressed input keeps its bound kernel and plan.
+    ## A resident or compressed input keeps its bound row function.
     ## A streamed batch lives only for the current call.
-    kernel <- if (!batched && !is.null(kind)) xo_kernel(kind, y, weights, ctl$delta)
-    plan <- NULL
+    bound_rows <- if (!batched && !is.null(kind)) xo_rows(kind, y, weights, ctl$delta)
     ## Capture normalized trials and prior weights in the same callback
     ## as the initial fit. Never re-read a source to decide on compression.
     reduce <- function(fun, initial) {
@@ -115,20 +109,13 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control,
                 mean[keep] <- grouped$sums$wy[keep] / w[keep]
             }
             patterns <<- list(x = grouped$x, y = mean, w = w, off = grouped$keys$off, within = within)
-            kernel <<- xo_kernel(kind, mean, w, ctl$delta)
-            plan <<- XtX::design_prepare(grouped$x)
+            bound_rows <<- xo_rows(kind, mean, w, ctl$delta)
         }
         grouped$result
     }
-    ## The plan already checks the design. Preserve the reducer's error
-    ## on non-finite rows without a second scan of valid inputs.
-    prepared <- function(D) tryCatch(XtX::design_prepare(D), error = function(e) {
-        if (!XtX::design_finite(D)) stop("Design contains non-finite values.")
-        stop(e)
-    })
     ## Difference between negative log likelihood and half deviance.
     summarize <- function(D, y, w) {
-        if (is.null(kind) && !XtX::design_finite(D)) stop("Design contains non-finite values.")
+        if (!XtX::design_finite(D)) stop("Design contains non-finite values.")
         constant <- 0
         if (identical(kind, 2L)) {
             j <- y > 0 & y < 1
@@ -157,7 +144,7 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control,
             ## A small decrement can still be followed by a large change
             ## in deviance. Recover deferred curvature without another read.
             h <- s$h
-            if (is.null(h)) h <- kernel(s$eta)$hessian
+            if (is.null(h)) h <- bound_rows(s$eta)$hessian
             H <- gram(X, h)
         }
         if (ridge) diag(H) <- diag(H) + pen$ridge
@@ -173,20 +160,12 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control,
         batch <- function(D, y, w, off) {
             if (!is.null(kind)) {
                 if (any(!is.finite(b))) invalid()
-                if (is.null(kernel)) {
-                    K <- xo_kernel(kind, y, w, ctl$delta)
-                    design <- prepared(D)
-                } else {
-                    if (is.null(plan)) plan <<- prepared(D)
-                    K <- kernel
-                    design <- plan
-                }
                 if (initial) totals <- summarize(D, y, w)
-                # Keep a predictor only when this is a candidate final step.
-                # All earlier native steps return coefficient-sized summaries.
+                rows <- bound_rows %||% xo_rows(kind, y, w, ctl$delta)
                 keep_eta <- last && !batched && is.null(patterns)
-                outputs <- c("value", "gradient", if (need_info) "hessian", if (keep_eta) "eta")
-                part <- XtX::design_products(design, b, K, outputs = outputs, offset = off)
+                part <- xo_products(D, b, rows, off, need_info, keep_eta)
+                if (!is.finite(part$value) || any(!is.finite(part$gradient)) ||
+                    any(!is.finite(part$hessian))) invalid()
                 part$n <- length(y)
                 if (initial) part$totals <- totals
                 return(part)
@@ -224,8 +203,7 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control,
             }
             part
         }
-        s <- tryCatch(reduce(batch, initial), xo_invalid = function(e) NULL,
-                      xtx_invalid_trial = function(e) NULL)
+        s <- tryCatch(reduce(batch, initial), xo_invalid = function(e) NULL)
         if (is.null(s)) return(NULL)
         if (!initial && s$n != totals[["n"]]) stop("Row count changed between passes.")
         if (ridge) {
@@ -333,12 +311,9 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control,
             # Recover the row weights of the reported information matrix
             # once, without retaining a vector from each Newton step.
             if (information == "estimate") info_beta <- beta
-            if (!is.null(patterns)) {
-                plan <- prepared(X)
-                kernel <- xo_kernel(kind, y, weights, ctl$delta)
-            }
-            result$weights <- XtX::design_products(plan, info_beta, kernel, offset = offset,
-                                                    outputs = "curvature")$curvature
+            if (!is.null(patterns)) bound_rows <- xo_rows(kind, y, weights, ctl$delta)
+            eta <- as.vector(X %*% info_beta) + (offset %||% 0)
+            result$weights <- bound_rows(eta)$hessian
         }
     }
     class(result) <- c("xtx_reduced", "xtx_optim")

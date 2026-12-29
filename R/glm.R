@@ -63,7 +63,7 @@
 #' `plot.lm()`) do not apply. Every option works in memory and on remote
 #' data alike; so `subset`, `etastart`, `mustart`, `method`, `x`,
 #' `singular.ok = FALSE`, `na.action` other than `na.omit`, `na.exclude` and
-#' `na.fail`, and `se.fit` and `type = "terms"` in `predict()` are not
+#' `na.fail`, and `type = "terms"` in `predict()` are not
 #' supported. The null deviance of a fit with an offset and an intercept is
 #' refitted, as `glm()` does (also for a design matrix, where `glm.fit()`
 #' would not). Extra arguments do not go to [glm.control()]: give `control

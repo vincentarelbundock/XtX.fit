@@ -81,7 +81,7 @@ xo_direct <- function(H, ridge, g) {
 xo_newton <- function(P, b, method, auto, quadratic) {
     ctl <- P$ctl
     ridge <- P$pen$ridge
-    plan <- NULL
+    X <- P$X
     inner <- 0L
     fixed <- NULL
     e <- products <- NULL
@@ -92,7 +92,7 @@ xo_newton <- function(P, b, method, auto, quadratic) {
     } else e <- P$eta(b)
     reason <- "iteration limit"
     for (i in 0:ctl$maxit) {
-        ## Native objectives already computed both row derivatives.
+        ## Built-in objectives already computed both row derivatives.
         ## Keep the separate calls for user objectives, which can be
         ## stateful and need no curvature at a converged iterate.
         ## A quadratic reuses its operator across refinements. Check
@@ -100,10 +100,10 @@ xo_newton <- function(P, b, method, auto, quadratic) {
         op <- if (method != "newton") fixed
         if (!is.null(products)) {
             g <- state$gradient
-        } else if (method != "newton" && P$native && is.null(op)) {
-            if (is.null(plan)) plan <- XtX::design_prepare(P$X, cells = ctl$cells)
-            op <- XtX::gram_operator(plan, P$curvature(e), ridge,
-                                     blocks = ctl$preconditioner != "diagonal", rhs = P$score(e))
+        } else if (method != "newton" && P$builtin && is.null(op)) {
+            if (is.matrix(X)) X <- XtX::design_matrix(X)
+            op <- XtX::gram_operator(X, P$curvature(e), ridge,
+                                     cells = ctl$cells, blocks = ctl$preconditioner != "diagonal", rhs = P$score(e))
             g <- op$transpose + ridge*b
         } else g <- P$grad(b, e)
         err <- max(abs(g))
@@ -125,8 +125,8 @@ xo_newton <- function(P, b, method, auto, quadratic) {
             }
         }
         if (method != "newton") {
-            if (is.null(plan)) plan <- XtX::design_prepare(P$X, cells = ctl$cells)
-            if (is.null(op)) op <- XtX::gram_operator(plan, h, ridge, blocks = ctl$preconditioner != "diagonal")
+            if (is.matrix(X)) X <- XtX::design_matrix(X)
+            if (is.null(op)) op <- XtX::gram_operator(X, h, ridge, cells = ctl$cells, blocks = ctl$preconditioner != "diagonal")
             if (quadratic) fixed <- op
             tol <- ctl$cg_tol
             if (ctl$adaptive) {

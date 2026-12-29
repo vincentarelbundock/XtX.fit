@@ -37,27 +37,31 @@ fit <- function(key) {
 }
 test <- function(key) {
     X <- inputs[[key]]
-    P <- design_prepare(X)
+    if (is.matrix(X)) X <- design_matrix(X)
     vs <- lapply(1:10, function(i) rnorm(ncol(X)))
     b <- vs[[1L]]
-    F <- function(eta, rows, order) {
-        r <- eta - d$y[rows]
-        list(gradient = w[rows]*r, hessian = w[rows])
-    }
-    evaluate <- function(x) design_eval(x,b,F,outputs = c("gradient", "diagonal"))
+    evaluate <- function() design_fuse({
+        e <- X %*% b
+        list(gradient = crossprod(X, w * (e - d$y)), diagonal = gram_diagonal(X, w))
+    })
     tests <- rbind(
-        compare("prepare", function() evaluate(X), function() evaluate(P)),
         compare("evaluate", function() {
             e <- drop(X %*% b)
-            list(gradient = drop(crossprod(X, w*(e-d$y))), diagonal = gram_diagonal(X,w))
-        }, function() evaluate(P)),
+            list(gradient = crossprod(X, w*(e-d$y)), diagonal = gram_diagonal(X,w))
+        }, evaluate),
         compare("products", function() list(transpose = crossprod(X,Y), diagonal = gram_diagonal(X,w)),
-                function() design_eval(P, rhs = Y, weights = w, outputs = c("transpose", "diagonal"))),
+                function() {
+                    A <- gram_operator(X, w, rhs = Y)
+                    list(transpose = A$transpose, diagonal = A$diagonal)
+                }),
         compare("scores", function() list(transpose = crossprod(X,Y), diagonal = gram_diagonal(X,w),
-                                          scores = design_statistic(X, by = match(d$f,unique(d$f)), weights = Y[,1L])),
-                function() design_eval(P, rhs = Y, weights = w, outputs = c("transpose", "diagonal", "scores"), by = d$f)),
+                                          scores = design_statistic(X, "sum", by = d$f, weights = Y[,1L])),
+                function() design_fuse({
+                    list(transpose = crossprod(X,Y), diagonal = gram_diagonal(X,w),
+                         scores = design_statistic(X, "sum", by = d$f, weights = Y[,1L]))
+                })),
         compare("10 products", function() list(gram_diagonal(X,w), lapply(vs, function(v) gram_operator(X,w)$mult(v))),
-                function() { A <- gram_operator(P,w); list(A$diagonal, lapply(vs,A$mult)) }))
+                function() { A <- gram_operator(X,w); list(A$diagonal, lapply(vs,A$mult)) }))
     data.frame(design = key, tests)
 }
 fun <- if (length(args) > 1L && args[2L] == "fits") fit else test

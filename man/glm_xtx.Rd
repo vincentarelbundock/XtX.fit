@@ -26,6 +26,7 @@ glm_xtx(
   newdata = NULL,
   type = c("link", "response"),
   na.action = stats::na.pass,
+  se.fit = FALSE,
   ...
 )
 }
@@ -70,6 +71,8 @@ estimable are \code{NA}, with a warning.}
 
 \item{type}{\code{"link"} (the linear predictor) or \code{"response"} (the fitted
 means).}
+
+\item{se.fit}{Return standard errors on the prediction scale selected by \code{type}?}
 }
 \value{
 With \code{optimizer}, the result of \code{\link[=optimize_xtx]{optimize_xtx()}}. Otherwise,
@@ -126,7 +129,7 @@ components, so functions that expect those (such as \code{anova.glm()} or
 \code{plot.lm()}) do not apply. Every option works in memory and on remote
 data alike; so \code{subset}, \code{etastart}, \code{mustart}, \code{method}, \code{x},
 \code{singular.ok = FALSE}, \code{na.action} other than \code{na.omit}, \code{na.exclude} and
-\code{na.fail}, and \code{se.fit} and \code{type = "terms"} in \code{predict()} are not
+\code{na.fail}, and \code{type = "terms"} in \code{predict()} are not
 supported. The null deviance of a fit with an offset and an intercept is
 refitted, as \code{glm()} does (also for a design matrix, where \code{glm.fit()}
 would not). Extra arguments do not go to \code{\link[=glm.control]{glm.control()}}: give \code{control = list(maxit = 50)}.

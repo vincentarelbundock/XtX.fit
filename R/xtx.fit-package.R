@@ -13,7 +13,7 @@
 #' functions: [XtX::design_matrix()], [XtX::design_matrices()], the base R methods of designs and
 #' columns ([XtX::design_methods]: products, `qr()`, `with()`, row
 #' subsets), [XtX::design_statistic()], [XtX::design_groups()] and
-#' [XtX::design_products()].
+#' [XtX::design_fuse()].
 #' @useDynLib xtx.fit, .registration = TRUE, .fixes = "C_"
 #' @keywords internal
 #' @importFrom XtX design_groups design_matrices design_matrix design_statistic qr.coef

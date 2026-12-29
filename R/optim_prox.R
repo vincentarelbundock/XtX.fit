@@ -68,7 +68,7 @@ xo_pdhg <- function(P, b) {
     hi <- (1 - ctl$tau) * P$w
     project <- function(x) pmax(lo, pmin(hi, x))
     u <- numeric(length(lo))
-    step <- 0.99 / max(1, sqrt(sum(XtX::design_products(P$X, outputs = "diag_xtx")$diag_xtx)))
+    step <- 0.99 / max(1, sqrt(sum(XtX::gram_diagonal(P$X))))
     ridge <- P$pen$ridge
     primal <- step / (1 + step * max(ridge))
     prox <- P$pen$prox

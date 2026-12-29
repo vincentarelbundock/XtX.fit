@@ -106,7 +106,7 @@ w <- c(2, 1, .3, 4, 1, 0)
 y <- c(1, 0, 0, 1, 0, 1)
 r <- e - y
 for (k in 1:4) {
-    a <- unname(nf$xo_kernel(k, y, w, .75)(e))
+    a <- unname(nf$xo_rows(k, y, w, .75)(e))
     loss <- switch(k, r^2 / 2, pmax(e, 0) - y * e + log1p(exp(-abs(e))),
                    exp(e) - y * e, ifelse(abs(r) < .75, r^2 / 2, .75 * (abs(r) - .375)))
     g <- switch(k, r, plogis(e) - y, exp(e) - y, pmax(-.75, pmin(.75, r)))

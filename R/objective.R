@@ -43,9 +43,73 @@ xo_objective <- function(objective, y, delta, tau) {
     objective[c("loss", "gradient", "hessian")]
 }
 
-xo_kernel <- function(kind, y, w, delta) {
-    if (kind == 4L) XtX::row_kernel("huber", y, w, delta = delta)
-    else XtX::row_kernel(c("gaussian", "logit", "poisson")[[kind]], y, w)
+## One definition for ordinary vectors, matrix-free solvers and XtX graphs.
+## Bind the data once, leaving only row arithmetic inside the block.
+xo_rows <- function(kind, y, w, delta) {
+    force(kind)
+    force(y)
+    force(w)
+    force(delta)
+    active <- if (!is.null(w) && any(w == 0)) w != 0
+    if (!is.null(active)) y <- y * active
+    function(e, second = TRUE) {
+        if (!is.null(active)) e <- e * active
+        if (kind == 1L) {
+            g <- e - y
+            v <- (0.5 * g) * g
+            if (second) h <- w %||% rep(1, length(y))
+        } else if (kind == 2L) {
+            ## Use the smaller tail on either side of zero. Subtracting
+            ## plogis(e) from one loses the tail at large positive e.
+            neg <- e < 0
+            base <- (1 - neg) - y
+            t <- exp(-abs(e))
+            inv <- 1 / (1 + t)
+            tail <- t * inv
+            v <- log1p(t) + base * e
+            g <- base - (1 - 2 * neg) * tail
+            if (second) h <- tail * inv
+        } else if (kind == 3L) {
+            mu <- exp(e)
+            v <- mu - y * e
+            g <- mu - y
+            if (second) h <- mu
+        } else {
+            r <- e - y
+            a <- abs(r)
+            inside <- a < delta
+            clip <- a * inside + delta * (1 - inside)
+            v <- clip * (a - 0.5 * clip)
+            g <- sign(r) * clip
+            if (second) h <- 1 * inside
+        }
+        if (!is.null(w)) {
+            v <- w * v
+            g <- w * g
+            if (second && kind != 1L) h <- w * h
+        }
+        list(value = sum(v), gradient = g, hessian = if (second) h)
+    }
+}
+
+xo_products <- function(X, b, rows, offset, second, keep_eta = FALSE) {
+    # Ordinary matrix arithmetic is eager. A dense XtX design captures
+    # the same operations and can accumulate weighted products in tiles.
+    if (is.matrix(X) && (is.null(colnames(X)) || checkmate::testMatrix(X, col.names = "unique")))
+        X <- XtX::design_matrix(X)
+    ans <- XtX::design_fuse({
+        eta <- X %*% b
+        if (is.matrix(X)) eta <- as.vector(eta)
+        if (!is.null(offset)) eta <- eta + offset
+        state <- rows(eta, second)
+        out <- list(value = state$value, gradient = crossprod(X, state$gradient))
+        if (second) out$hessian <- crossprod(X, state$hessian * X)
+        if (keep_eta) out$eta <- eta
+        out
+    })
+    ans$gradient <- as.vector(ans$gradient)
+    if (keep_eta) ans$eta <- as.vector(ans$eta)
+    ans
 }
 
 xo_penalty <- function(penalty, X) {
