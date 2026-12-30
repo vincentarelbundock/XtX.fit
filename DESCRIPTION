@@ -19,7 +19,7 @@ BugReports: https://github.com/vincentarelbundock/XtX.fit/issues
 Depends: R (>= 4.4.0)
 Imports: XtX (>= 0.0.1.8), checkmate, stats
 Suggests: tinytest, arrow, DBI, duckdb, splines
-Remotes: vincentarelbundock/XtX/r@kata/7a52-4pqs-review
+Remotes: vincentarelbundock/XtX/r
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
 Config/roxygen2/version: 8.1.2
