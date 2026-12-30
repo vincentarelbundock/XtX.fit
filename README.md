@@ -187,7 +187,6 @@ additional memory. If a limit is exceeded, the initial evaluation
 still counts and fitting continues on the original source.
 Unique rows incur hashing overhead without saving reads. For continuous
 inputs expected to be unique, use `control = list(compress = FALSE)`.
-The global option `xtx.remote_compress = FALSE` disables the default attempt.
 
 The lower-level `XtX::design_reduce(..., compress = TRUE)` accepts additive statistics
 for other uses. See [the compression benchmark](notes/benchmark-compression.R)

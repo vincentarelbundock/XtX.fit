@@ -6,7 +6,7 @@ xo_reduce <- function(X, y, objective, weights, offset, start, penalty, control,
     checkmate::assert_choice(information, c("previous", "estimate"))
     control$information <- NULL
     batched <- inherits(X, c("xtx_stream", "xtx_remote"))
-    compress <- control$compress %||% (batched && !isFALSE(getOption("xtx.remote_compress")))
+    compress <- control$compress %||% batched
     checkmate::assert_flag(compress)
     control$compress <- NULL
     p <- ncol(X)

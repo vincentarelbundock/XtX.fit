@@ -117,8 +117,8 @@ use batches. A second pass with blocked QR protects nearly exact fits and poorly
 conditioned systems. Compression does not change this algorithm.
 
 The initial pass also validates the data. For other streamed and remote fits
-the reducer tries compression in \code{\link[XtX:design_reduce]{XtX::design_reduce()}} during that pass unless
-\code{options(xtx.remote_compress = FALSE)}. In memory it defaults to off.
+the reducer tries compression in \code{\link[XtX:design_reduce]{XtX::design_reduce()}} during that pass.
+In memory it defaults to off.
 Set \code{control$compress} to TRUE or FALSE to override.
 Identical design inputs and offsets share weighted statistics for
 Gaussian, binomial and Poisson fits. All-distinct inputs, exceeded
